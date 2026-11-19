@@ -1,4 +1,4 @@
-import { IsEnum, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { PaymentChannel, PaymentMethod } from '../../payments.constants';
 
 /**
@@ -32,4 +32,9 @@ export class CreatePaymentDto {
     message: `channel must be one of: ${Object.values(PaymentChannel).join(', ')}`,
   })
   channel?: PaymentChannel;
+
+  /** Optional plan quote id when this payment is funding a subscription plan. */
+  @IsOptional()
+  @IsString({ message: 'quoteId must be a string' })
+  quoteId?: string;
 }

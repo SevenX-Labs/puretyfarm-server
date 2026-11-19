@@ -2,6 +2,7 @@ import { RealtimeEventsService } from '../realtime/realtime-events.service';
 import { randomUUID } from 'crypto';
 import {
   Injectable,
+  OnModuleInit,
   Optional,
   BadRequestException,
   NotFoundException,
@@ -518,7 +519,7 @@ export function toAdminPlanResponse(
 // ─── Service ────────────────────────────────────────────────────────
 
 @Injectable()
-export class PlansService {
+export class PlansService implements OnModuleInit {
   private readonly logger = new Logger(PlansService.name);
 
   constructor(
@@ -526,6 +527,80 @@ export class PlansService {
     private readonly walletService: WalletService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    await this.reconcileOrphanedPlanQuotes();
+  }
+
+  /**
+   * Automatically heals / enrolls any plan quotes where payment was completed
+   * or wallet was funded, but the client browser disconnected before confirming the plan.
+   */
+  async reconcileOrphanedPlanQuotes(): Promise<void> {
+    try {
+      if (!this.prisma?.planQuote?.findMany) return;
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60_000);
+      const candidates = await this.prisma.planQuote.findMany({
+        where: {
+          createdAt: { gte: thirtyDaysAgo },
+          status: { in: [PlanQuoteStatus.PENDING, PlanQuoteStatus.EXPIRED] },
+          selections: { none: {} },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      for (const quote of candidates) {
+        const existingSelection = await this.prisma.planSelection?.findFirst?.({
+          where: {
+            userId: quote.userId,
+            status: {
+              in: [
+                PlanSelectionStatus.ACTIVE,
+                PlanSelectionStatus.PENDING_APPROVAL,
+                PlanSelectionStatus.CONFIRMED,
+              ],
+            },
+          },
+        });
+        if (existingSelection) continue;
+
+        const matchingPayment = await (this.prisma as any).payment?.findFirst?.({
+          where: {
+            userId: quote.userId,
+            status: 'SUCCESS',
+            amountPaise: { gte: quote.totalSellingAmount },
+            createdAt: { gte: new Date(quote.createdAt.getTime() - 60 * 60_000) },
+          },
+        });
+
+        const wallet = await this.prisma.wallet?.findUnique?.({
+          where: { userId: quote.userId },
+        });
+
+        const isFunded =
+          !!matchingPayment ||
+          ((wallet?.balancePaise ?? 0) >= quote.totalSellingAmount);
+
+        if (isFunded) {
+          this.logger.log(
+            `Auto-reconciling paid plan quote ${quote.id} for user ${quote.userId}`,
+          );
+          try {
+            await this.confirmPlan(quote.userId, {
+              quoteId: quote.id,
+              paymentMethod: PlanPaymentMethod.WALLET,
+            });
+          } catch (err) {
+            this.logger.warn(
+              `Failed to auto-reconcile quote ${quote.id}: ${err}`,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.warn(`Error during reconcileOrphanedPlanQuotes: ${err}`);
+    }
+  }
 
   // ── Plans Overview ──────────────────────────────────────────────
 
@@ -961,18 +1036,69 @@ export class PlansService {
         throw new NotFoundException('Quote not found');
       }
 
+      // Idempotency guard: If quote was already confirmed, return existing selection
+      if (quote.status === PlanQuoteStatus.CONFIRMED) {
+        const existingSelection = await tx.planSelection.findFirst({
+          where: { quoteId: quote.id },
+        });
+        if (existingSelection) {
+          const funding = (await this.loadFunding(tx, [userId])).get(userId)!;
+          return {
+            selectionId: existingSelection.id,
+            quoteId: quote.id,
+            plan: quote.planType,
+            status: existingSelection.status,
+            paymentMethod:
+              existingSelection.paymentMethod ?? dto.paymentMethod,
+            paidAmountPaise: existingSelection.paidAmountPaise ?? 0,
+            cashCollectionId: undefined,
+            billingModel: existingSelection.billingModel,
+            expectedTotalPaise: quote.totalSellingAmount,
+            durationDays:
+              quote.planType === PlanType.MONTHLY
+                ? MONTHLY_DURATION_DAYS
+                : quote.planType === PlanType.SEVEN_DAY_TRIAL
+                  ? TRIAL_DURATION_DAYS
+                  : 1,
+            startDate: existingSelection.startDate
+              ? toIsoDateString(existingSelection.startDate)
+              : '',
+            endDate: existingSelection.endDate
+              ? toIsoDateString(existingSelection.endDate)
+              : '',
+            funding,
+            message: 'Plan subscription confirmed.',
+          };
+        }
+      }
+
+      const hasMatchingPayment = await (tx as any).payment?.findFirst?.({
+        where: {
+          userId,
+          status: 'SUCCESS',
+          amountPaise: { gte: quote.totalSellingAmount },
+        },
+      });
+      const isFunded = !!hasMatchingPayment;
+
       if (quote.status !== PlanQuoteStatus.PENDING) {
-        throw new BadRequestException(
-          `Quote is no longer pending (status: ${quote.status})`,
-        );
+        if (quote.status === PlanQuoteStatus.EXPIRED && isFunded) {
+          // Quote expired by timer, but customer has funded/paid — permit recovery!
+        } else {
+          throw new BadRequestException(
+            `Quote is no longer pending (status: ${quote.status})`,
+          );
+        }
       }
 
       if (quote.expiresAt < new Date()) {
-        await tx.planQuote.update({
-          where: { id: quote.id },
-          data: { status: PlanQuoteStatus.EXPIRED },
-        });
-        throw new BadRequestException('Quote has expired');
+        if (!isFunded) {
+          await tx.planQuote.update({
+            where: { id: quote.id },
+            data: { status: PlanQuoteStatus.EXPIRED },
+          });
+          throw new BadRequestException('Quote has expired');
+        }
       }
 
       const activeConfig = await this.getActiveConfigTx(
@@ -1078,7 +1204,7 @@ export class PlansService {
       // Conditional update: a concurrent confirmation of the same quote loses
       // here and the whole transaction rolls back.
       const claimedQuote = await tx.planQuote.updateMany({
-        where: { id: quote.id, status: PlanQuoteStatus.PENDING },
+        where: { id: quote.id, status: quote.status },
         data: { status: PlanQuoteStatus.CONFIRMED },
       });
       if (claimedQuote.count === 0) {
@@ -2652,6 +2778,7 @@ export class PlansService {
     planType?: string;
     search?: string;
   }) {
+    await this.reconcileOrphanedPlanQuotes();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 

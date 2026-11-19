@@ -16,6 +16,8 @@ import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import { PlansService } from '../plans/plans.service';
+import { PlanQuoteStatus } from '../plans/plans.constants';
+import { PlanPaymentMethod } from '../plans/dto/customer/confirm-plan.dto';
 import { PaymentStatus as OrderPaymentStatus } from '../orders/orders.constants';
 import {
   WalletCreditRequestStatus,
@@ -236,6 +238,7 @@ export class PaymentsService {
           idempotencyKey,
           requestHash,
           expiresAt: new Date(Date.now() + this.expiryMinutes * 60_000),
+          providerResponse: dto.quoteId ? { quoteId: dto.quoteId } : undefined,
         },
       });
 
@@ -889,6 +892,60 @@ export class PaymentsService {
       }
     } catch {}
 
+    // Auto-confirm plan subscription if this payment was funding a plan quote
+    try {
+      if (
+        result.outcome === 'APPLIED' ||
+        result.status === PaymentTransactionStatus.SUCCESS
+      ) {
+        const fullPayment = await this.prisma.payment.findUnique({
+          where: { id: payment.id },
+          select: {
+            userId: true,
+            providerResponse: true,
+            amountPaise: true,
+            purpose: true,
+          },
+        });
+        if (fullPayment) {
+          let targetQuoteId = (fullPayment.providerResponse as any)?.quoteId;
+          if (
+            !targetQuoteId &&
+            fullPayment.purpose === PaymentPurpose.WALLET_TOPUP
+          ) {
+            const matchingQuote = await (this.prisma as any).planQuote?.findFirst?.({
+              where: {
+                userId: fullPayment.userId,
+                status: {
+                  in: [PlanQuoteStatus.PENDING, PlanQuoteStatus.EXPIRED],
+                },
+                totalSellingAmount: fullPayment.amountPaise,
+                selections: { none: {} },
+              },
+              orderBy: { createdAt: 'desc' },
+            });
+            if (matchingQuote) {
+              targetQuoteId = matchingQuote.id;
+            }
+          }
+
+          if (targetQuoteId) {
+            this.logger.log(
+              `Auto-confirming plan quote ${targetQuoteId} on payment success for user ${fullPayment.userId}`,
+            );
+            await this.plansService.confirmPlan(fullPayment.userId, {
+              quoteId: targetQuoteId,
+              paymentMethod: PlanPaymentMethod.WALLET,
+            });
+          }
+        }
+      }
+    } catch (planErr) {
+      this.logger.warn(
+        `Auto-confirm plan quote error on payment success: ${planErr}`,
+      );
+    }
+
     return result;
   }
 
@@ -907,13 +964,31 @@ export class PaymentsService {
     return this.prisma.$transaction(async (tx) => {
       const now = new Date();
 
+      const existingPayment = await tx.payment.findUnique({
+        where: { id: paymentId },
+        select: { providerResponse: true },
+      });
+      const existingResp =
+        existingPayment?.providerResponse &&
+        typeof existingPayment.providerResponse === 'object' &&
+        !Array.isArray(existingPayment.providerResponse)
+          ? (existingPayment.providerResponse as Record<string, any>)
+          : {};
+      const mergedPayload = {
+        ...(typeof verification.sanitisedPayload === 'object' &&
+        verification.sanitisedPayload !== null &&
+        !Array.isArray(verification.sanitisedPayload)
+          ? verification.sanitisedPayload
+          : {}),
+        ...(existingResp.quoteId ? { quoteId: existingResp.quoteId } : {}),
+      };
+
       const updated = await tx.payment.updateMany({
         where: { id: paymentId, status: { in: PAYMENT_SUCCESS_FROM_STATUSES } },
         data: {
           status: PaymentTransactionStatus.SUCCESS,
           providerPaymentId: verification.providerPaymentId,
-          providerResponse:
-            verification.sanitisedPayload as Prisma.InputJsonValue,
+          providerResponse: mergedPayload as Prisma.InputJsonValue,
           completedAt: now,
           failureCode: null,
           failureMessage: null,
