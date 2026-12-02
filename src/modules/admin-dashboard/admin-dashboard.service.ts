@@ -233,7 +233,7 @@ export class AdminDashboardService {
     let totalPaise = 0;
     for (const g of groups) {
       const amount = g._sum.totalPaise || 0;
-      byType[g.planType] = amount;
+      byType[g.planType ?? 'PRODUCT'] = amount;
       totalPaise += amount;
     }
     return { totalPaise, byType };

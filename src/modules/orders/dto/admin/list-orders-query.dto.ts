@@ -32,6 +32,12 @@ export class AdminListOrdersQueryDto {
   planType?: PlanType;
 
   @IsOptional()
+  @IsEnum(['SUBSCRIPTION', 'PRODUCT'], {
+    message: 'orderType must be SUBSCRIPTION or PRODUCT',
+  })
+  orderType?: 'SUBSCRIPTION' | 'PRODUCT';
+
+  @IsOptional()
   @IsString()
   @MaxLength(100)
   customerSearch?: string;

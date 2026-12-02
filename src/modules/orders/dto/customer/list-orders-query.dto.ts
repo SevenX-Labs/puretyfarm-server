@@ -26,6 +26,12 @@ export class CustomerListOrdersQueryDto {
   planType?: PlanType;
 
   @IsOptional()
+  @IsEnum(['SUBSCRIPTION', 'PRODUCT'], {
+    message: 'orderType must be SUBSCRIPTION or PRODUCT',
+  })
+  orderType?: 'SUBSCRIPTION' | 'PRODUCT';
+
+  @IsOptional()
   @IsDateString({}, { message: 'startDate must be YYYY-MM-DD' })
   startDate?: string;
 

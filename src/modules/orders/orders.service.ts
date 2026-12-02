@@ -279,6 +279,7 @@ export class OrdersService {
     const where: any = { userId };
     if (query.status) where.status = query.status;
     if (query.planType) where.planType = query.planType;
+    if (query.orderType) where.orderType = query.orderType;
     if (query.orderNumber)
       where.orderNumber = { contains: query.orderNumber, mode: 'insensitive' };
     if (query.startDate || query.endDate) {
@@ -466,7 +467,12 @@ export class OrdersService {
         throw new BadRequestException('This order is not eligible for reorder');
       }
 
-      // 2. Get current PlanConfig for current pricing.
+      // 2. Get current PlanConfig for current pricing (plan orders only).
+      if (!original.planType) {
+        throw new BadRequestException(
+          'Product orders can be ordered again directly from the Products page.',
+        );
+      }
       const config = await tx.planConfig.findUnique({
         where: { planType: original.planType },
       });
@@ -599,6 +605,7 @@ export class OrdersService {
     if (query.status) where.status = query.status;
     if (query.paymentStatus) where.paymentStatus = query.paymentStatus;
     if (query.planType) where.planType = query.planType;
+    if (query.orderType) where.orderType = query.orderType;
     if (query.orderNumber)
       where.orderNumber = { contains: query.orderNumber, mode: 'insensitive' };
     if (query.deliveryDate) {
@@ -764,6 +771,29 @@ export class OrdersService {
         );
       }
 
+      // If a PRODUCT order moves to CANCELLED or FAILED, atomically restore reserved stock
+      // and cancel any open CashCollection.
+      if (
+        (order as any).orderType === 'PRODUCT' &&
+        (dto.status === OrderStatus.CANCELLED || dto.status === OrderStatus.FAILED)
+      ) {
+        const orderItems = await tx.orderItem.findMany?.({ where: { orderId } });
+        if (orderItems?.length) {
+          for (const item of orderItems) {
+            if (item.productId) {
+              await (tx as any).product?.updateMany?.({
+                where: { id: item.productId, trackStock: true },
+                data: { stockQuantity: { increment: item.quantity } },
+              });
+            }
+          }
+        }
+        await (tx as any).cashCollection?.updateMany?.({
+          where: { orderId, status: { in: ['PENDING', 'COLLECTED'] } },
+          data: { status: 'CANCELLED', adminNote: 'Order cancelled' },
+        });
+      }
+
       // DELIVERED is the one order status that asserts a physical event, so it
       // is the only one that propagates to the delivery schedule. Without this
       // `PlanDelivery.status` never left SCHEDULED, which left the dispatch
@@ -826,10 +856,17 @@ export class OrdersService {
     try {
       const ord = await this.prisma.order.findUnique({
         where: { id: orderId },
-        select: { userId: true },
+        select: { userId: true, orderType: true },
       });
       if (ord?.userId) {
         this.realtimeService?.publishToCustomer(ord.userId, ['orders.updated']);
+      }
+      if (
+        (ord as any)?.orderType === 'PRODUCT' &&
+        (dto.status === OrderStatus.CANCELLED || dto.status === OrderStatus.FAILED)
+      ) {
+        this.realtimeService?.broadcastToCustomers(['products.updated']);
+        this.realtimeService?.publishToAdmins(['admin.products.updated']);
       }
       this.realtimeService?.publishToAdmins(['admin.orders.updated', 'admin.deliveries.updated', 'admin.dashboard.updated']);
     } catch {}
@@ -1575,7 +1612,8 @@ export class OrdersService {
     return {
       id: order.id,
       orderNumber: order.orderNumber,
-      planType: order.planType,
+      orderType: order.orderType ?? 'SUBSCRIPTION',
+      planType: order.planType ?? null,
       status: order.status,
       paymentStatus: order.paymentStatus,
       items: items.map((i: any) => ({

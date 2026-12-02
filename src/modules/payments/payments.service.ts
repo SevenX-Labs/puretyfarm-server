@@ -18,7 +18,11 @@ import { WalletService } from '../wallet/wallet.service';
 import { PlansService } from '../plans/plans.service';
 import { PlanQuoteStatus } from '../plans/plans.constants';
 import { PlanPaymentMethod } from '../plans/dto/customer/confirm-plan.dto';
-import { PaymentStatus as OrderPaymentStatus } from '../orders/orders.constants';
+import {
+  OrderStatus,
+  PaymentStatus as OrderPaymentStatus,
+} from '../orders/orders.constants';
+import { generateInvoiceNumber } from '../orders/order-number.util';
 import {
   WalletCreditRequestStatus,
   WalletRefundStatus,
@@ -1081,7 +1085,18 @@ export class PaymentsService {
 
       const order = await tx.order.findUnique({
         where: { id: payment.orderId },
-        select: { id: true, totalPaise: true, paymentStatus: true },
+        select: {
+          id: true,
+          totalPaise: true,
+          paymentStatus: true,
+          orderType: true,
+          status: true,
+          subtotalPaise: true,
+          discountPaise: true,
+          taxPaise: true,
+          deliveryFeePaise: true,
+          addressSnapshot: true,
+        },
       });
 
       if (!order) {
@@ -1114,13 +1129,58 @@ export class PaymentsService {
         );
       }
 
+      const isPendingProductOrder =
+        order.orderType === 'PRODUCT' && order.status === OrderStatus.PENDING;
+
       const orderUpdate = await tx.order.updateMany({
         where: {
           id: payment.orderId,
           paymentStatus: OrderPaymentStatus.PENDING,
         },
-        data: { paymentStatus: OrderPaymentStatus.PAID },
+        data: isPendingProductOrder
+          ? {
+              paymentStatus: OrderPaymentStatus.PAID,
+              status: OrderStatus.CONFIRMED,
+            }
+          : { paymentStatus: OrderPaymentStatus.PAID },
       });
+
+      if (orderUpdate.count > 0 && order.orderType === 'PRODUCT') {
+        const existingInv = await (tx as any).invoice?.findUnique?.({
+          where: { orderId: order.id },
+          select: { id: true },
+        });
+        if (!existingInv && (tx as any).invoice?.create) {
+          const items =
+            (await (tx as any).orderItem?.findMany?.({
+              where: { orderId: order.id },
+            })) ?? [];
+          const invoiceNumber = await generateInvoiceNumber(tx as any);
+          await tx.invoice.create({
+            data: {
+              invoiceNumber,
+              orderId: order.id,
+              financialSnapshot: {
+                subtotalPaise: order.subtotalPaise,
+                discountPaise: order.discountPaise,
+                taxPaise: order.taxPaise,
+                deliveryFeePaise: order.deliveryFeePaise,
+                totalPaise: order.totalPaise,
+                items: items.map((i: any) => ({
+                  productId: i.productId,
+                  productNameSnapshot: i.productNameSnapshot,
+                  quantity: i.quantity,
+                  unitPricePaise: i.unitPricePaise,
+                  discountPaise: i.discountPaise,
+                  taxPaise: i.taxPaise,
+                  totalPaise: i.totalPaise,
+                })),
+              },
+              addressSnapshot: (order.addressSnapshot ?? {}) as Prisma.InputJsonValue,
+            },
+          });
+        }
+      }
 
       if (orderUpdate.count === 0) {
         this.logger.log(
@@ -1300,6 +1360,43 @@ export class PaymentsService {
         );
       }
 
+      if (payment.purpose === PaymentPurpose.ORDER && payment.orderId) {
+        const failedOrder = await (tx as any).order?.findUnique?.({
+          where: { id: payment.orderId },
+          select: { id: true, orderType: true, status: true },
+        });
+        if (
+          failedOrder?.orderType === 'PRODUCT' &&
+          failedOrder.status === OrderStatus.PENDING
+        ) {
+          const claimedFail = await tx.order.updateMany({
+            where: {
+              id: failedOrder.id,
+              status: OrderStatus.PENDING,
+              paymentStatus: OrderPaymentStatus.PENDING,
+            },
+            data: {
+              status: OrderStatus.FAILED,
+              paymentStatus: OrderPaymentStatus.FAILED,
+            },
+          });
+          if (claimedFail.count > 0) {
+            const items =
+              (await (tx as any).orderItem?.findMany?.({
+                where: { orderId: failedOrder.id },
+              })) ?? [];
+            for (const item of items) {
+              if (item.productId) {
+                await (tx as any).product?.updateMany?.({
+                  where: { id: item.productId, trackStock: true },
+                  data: { stockQuantity: { increment: item.quantity } },
+                });
+              }
+            }
+          }
+        }
+      }
+
       this.logger.log(
         `Payment failure applied source=${source} paymentId=${paymentId} ` +
           `transactionId=${payment.transactionId} userId=${payment.userId} ` +
@@ -1462,6 +1559,7 @@ export class PaymentsService {
           totalPaise: true,
           paymentStatus: true,
           status: true,
+          orderType: true,
           planSelection: { select: { billingModel: true } },
         },
       });
@@ -1516,7 +1614,14 @@ export class PaymentsService {
           id: order.id,
           paymentStatus: OrderPaymentStatus.PENDING,
         },
-        data: { paymentStatus: OrderPaymentStatus.PAID },
+        data:
+          (order as any).orderType === 'PRODUCT' &&
+          order.status === OrderStatus.PENDING
+            ? {
+                paymentStatus: OrderPaymentStatus.PAID,
+                status: OrderStatus.CONFIRMED,
+              }
+            : { paymentStatus: OrderPaymentStatus.PAID },
       });
 
       if (updated.count === 0) {
@@ -2155,9 +2260,14 @@ export class PaymentsService {
         id: c.id,
         amountPaise: c.amountPaise,
         status: c.status,
-        purpose: c.walletCreditRequestId ? 'WALLET_TOPUP' : 'PLAN_PAYMENT',
+        purpose: c.walletCreditRequestId
+          ? 'WALLET_TOPUP'
+          : c.orderId
+            ? 'ORDER_PAYMENT'
+            : 'PLAN_PAYMENT',
         walletCreditRequestId: c.walletCreditRequestId,
         planSelectionId: c.planSelectionId,
+        orderId: c.orderId,
         collectedAt: c.collectedAt,
         confirmedAt: c.confirmedAt,
         createdAt: c.createdAt,
@@ -2176,6 +2286,9 @@ export class PaymentsService {
         planSelection: {
           select: { id: true, status: true, planType: true, paidAt: true },
         },
+        order: {
+          select: { id: true, orderNumber: true, status: true, paymentStatus: true },
+        },
       },
     });
 
@@ -2192,7 +2305,9 @@ export class PaymentsService {
       status: collection.status,
       purpose: collection.walletCreditRequestId
         ? 'WALLET_TOPUP'
-        : 'PLAN_PAYMENT',
+        : collection.orderId
+          ? 'ORDER_PAYMENT'
+          : 'PLAN_PAYMENT',
       collectedAt: collection.collectedAt,
       confirmedAt: collection.confirmedAt,
       confirmedByAdminId: collection.confirmedByAdminId,
@@ -2212,12 +2327,22 @@ export class PaymentsService {
       };
     }
 
-    if (collection.planSelection) {
+      if (collection.planSelection) {
       result.planSelection = {
         id: collection.planSelection.id,
         status: collection.planSelection.status,
         planType: collection.planSelection.planType,
         paidAt: collection.planSelection.paidAt,
+      };
+    }
+
+    if ((collection as any).order) {
+      const ord = (collection as any).order;
+      result.order = {
+        id: ord.id,
+        orderNumber: ord.orderNumber,
+        status: ord.status,
+        paymentStatus: ord.paymentStatus,
       };
     }
 
@@ -2339,10 +2464,45 @@ export class PaymentsService {
             };
           }
 
+          // Product order COD cash confirmation.
+          if (collection.orderId) {
+            await tx.order.updateMany({
+              where: {
+                id: collection.orderId,
+                paymentStatus: OrderPaymentStatus.PENDING,
+              },
+              data: { paymentStatus: OrderPaymentStatus.PAID },
+            });
+            await tx.order.updateMany({
+              where: {
+                id: collection.orderId,
+                status: OrderStatus.PENDING,
+              },
+              data: { status: OrderStatus.CONFIRMED },
+            });
+
+            this.logger.log(
+              `Cash collection confirmed (product COD) cashCollectionId=${collection.id} ` +
+                `orderId=${collection.orderId} userId=${collection.userId} ` +
+                `amountPaise=${collection.amountPaise} adminId=${adminId}`,
+            );
+
+            return {
+              success: true,
+              message: 'Doorstep cash payment confirmed for order.',
+              cashCollection: {
+                id: collection.id,
+                status: CashCollectionStatus.CONFIRMED,
+                amountPaise: collection.amountPaise,
+                confirmedAt: collection.confirmedAt,
+              },
+            };
+          }
+
           throw new BadRequestException({
             error: 'CASH_COLLECTION_NO_PURPOSE',
             message:
-              'Cash collection has no linked purpose (neither wallet nor plan)',
+              'Cash collection has no linked purpose (neither wallet, plan, nor order)',
           });
         },
         // The plan branch materialises one delivery, order and invoice per
@@ -2358,7 +2518,12 @@ export class PaymentsService {
       try {
         const coll = await this.prisma.cashCollection.findUnique({
           where: { id },
-          select: { userId: true, walletCreditRequestId: true, planSelectionId: true },
+          select: {
+            userId: true,
+            walletCreditRequestId: true,
+            planSelectionId: true,
+            orderId: true,
+          },
         });
         if (coll?.userId) {
           if (coll.walletCreditRequestId) {
@@ -2366,6 +2531,9 @@ export class PaymentsService {
           }
           if (coll.planSelectionId) {
             this.realtimeService?.publishToCustomer(coll.userId, ['wallet.updated', 'plan.updated', 'orders.updated']);
+          }
+          if (coll.orderId) {
+            this.realtimeService?.publishToCustomer(coll.userId, ['orders.updated']);
           }
         }
         this.realtimeService?.publishToAdmins(['admin.payments.updated', 'admin.wallets.updated', 'admin.plans.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
@@ -2495,6 +2663,34 @@ export class PaymentsService {
           },
           data: { status: 'CANCELLED' },
         });
+      }
+
+      if (collection.orderId) {
+        const cancelledOrder = await tx.order.updateMany({
+          where: {
+            id: collection.orderId,
+            orderType: 'PRODUCT',
+            status: { in: [OrderStatus.PENDING, OrderStatus.CONFIRMED] },
+          },
+          data: {
+            status: OrderStatus.CANCELLED,
+            paymentStatus: OrderPaymentStatus.FAILED,
+          },
+        });
+        if (cancelledOrder.count > 0) {
+          const items =
+            (await (tx as any).orderItem?.findMany?.({
+              where: { orderId: collection.orderId },
+            })) ?? [];
+          for (const item of items) {
+            if (item.productId) {
+              await (tx as any).product?.updateMany?.({
+                where: { id: item.productId, trackStock: true },
+                data: { stockQuantity: { increment: item.quantity } },
+              });
+            }
+          }
+        }
       }
 
       this.logger.log(

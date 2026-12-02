@@ -47,6 +47,7 @@ model User {
   wallet          Wallet?
   payments        Payment[]
   cashCollections CashCollection[]
+  productReviews  ProductReview[]
 
   mpinHash           String?
   mpinCreatedAt      DateTime?
@@ -518,6 +519,11 @@ model ManageDeliveryChangeRequest {
 // Orders, Order Items & Invoices.
 // --------------------------------------------------------------------------
 
+enum OrderType {
+  SUBSCRIPTION
+  PRODUCT
+}
+
 enum OrderStatus {
   PENDING
   CONFIRMED
@@ -558,7 +564,8 @@ model Order {
   userId               String
   planSelectionId      String?
   planDeliveryId       String?       @unique
-  planType             PlanType
+  orderType            OrderType     @default(SUBSCRIPTION)
+  planType             PlanType?
   status               OrderStatus   @default(PENDING)
   paymentStatus        PaymentStatus @default(PENDING)
 
@@ -608,12 +615,14 @@ model Order {
   items         OrderItem[]
   invoice       Invoice?
   payments      Payment[]
+  cashCollection CashCollection?
   walletTransaction WalletTransaction? @relation(fields: [walletTransactionId], references: [id])
   changeRequests    ManageDeliveryChangeRequest[]
 
   @@index([userId])
   @@index([userId, status])
   @@index([planSelectionId])
+  @@index([orderType])
   @@index([status])
   @@index([orderNumber])
   @@index([createdAt])
@@ -638,8 +647,10 @@ model OrderItem {
   createdAt             DateTime @default(now())
 
   order                 Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product               Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([productId])
   @@map("order_items")
 }
 
@@ -898,7 +909,9 @@ model CashCollection {
   walletCreditRequestId String?              @unique
   /// Plan payment purpose: one cash collection per plan selection.
   planSelectionId       String?              @unique
-  /// INTEGER PAISE. Mirrors the credit request or plan quote amount.
+  /// Standalone product order COD purpose: one cash collection per order.
+  orderId               String?              @unique
+  /// INTEGER PAISE. Mirrors the credit request, plan quote, or order total amount.
   amountPaise           Int
   status                CashCollectionStatus @default(PENDING)
   /// When the delivery partner reported collecting the cash.
@@ -913,9 +926,95 @@ model CashCollection {
   user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   walletCreditRequest WalletCreditRequest? @relation(fields: [walletCreditRequestId], references: [id], onDelete: Cascade)
   planSelection       PlanSelection?       @relation(fields: [planSelectionId], references: [id], onDelete: Cascade)
+  order               Order?               @relation(fields: [orderId], references: [id], onDelete: Cascade)
   confirmedByAdmin    Admin?               @relation(fields: [confirmedByAdminId], references: [id])
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@map("cash_collections")
+}
+
+// --------------------------------------------------------------------------
+// Standalone Products Catalog, Gallery Images, FAQs & Verified Reviews.
+// --------------------------------------------------------------------------
+
+model Product {
+  id                 String   @id @default(uuid())
+  skuId              String   @unique
+  title              String
+  slug               String   @unique
+  description        String   @db.Text
+  /// All prices stored in INTEGER PAISE to avoid floating-point rounding.
+  originalPricePaise Int
+  sellingPricePaise  Int
+  vipPricePaise      Int
+  stockQuantity      Int      @default(0)
+  lowStockThreshold  Int      @default(5)
+  trackStock         Boolean  @default(true)
+  isActive           Boolean  @default(true)
+  /// Denormalized review metrics recalculated atomically on review mutations.
+  averageRating      Float    @default(0)
+  reviewCount        Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  images     ProductImage[]
+  faqs       ProductFaq[]
+  reviews    ProductReview[]
+  orderItems OrderItem[]
+
+  @@index([isActive, createdAt])
+  @@index([skuId])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String   @id @default(uuid())
+  productId String
+  /// Storage object path (Supabase private bucket or local fallback). Never a signed URL.
+  imagePath String
+  isCover   Boolean  @default(false)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@map("product_images")
+}
+
+model ProductFaq {
+  id        String   @id @default(uuid())
+  productId String
+  question  String
+  answer    String   @db.Text
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@map("product_faqs")
+}
+
+model ProductReview {
+  id                 String   @id @default(uuid())
+  productId          String
+  userId             String
+  /// Star rating from 1 to 5.
+  rating             Int
+  title              String?
+  comment            String?  @db.Text
+  isVerifiedPurchase Boolean  @default(false)
+  isVisible          Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, userId])
+  @@index([productId, isVisible, createdAt])
+  @@map("product_reviews")
 }
