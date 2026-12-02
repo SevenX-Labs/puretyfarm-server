@@ -165,16 +165,25 @@ describe('ProductsService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('resolves VIP price vs regular selling price on listCustomerProducts', async () => {
-    mockPrisma.customerProfile.findUnique.mockResolvedValue({
+  it('resolves VIP price only for VIP members and hides it from normal members', async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValueOnce({
       membershipType: MembershipType.VIP,
     });
     mockPrisma.product.findMany.mockResolvedValue([baseProduct]);
 
-    const res = await service.listCustomerProducts('user-vip');
-    expect(res.isVip).toBe(true);
-    expect(res.products[0].effectivePricePaise).toBe(135000);
-    expect(res.products[0].coverImageUrl).toBe('https://cdn.example.com/img.webp');
+    const vipRes = await service.listCustomerProducts('user-vip');
+    expect(vipRes.isVip).toBe(true);
+    expect(vipRes.products[0].effectivePricePaise).toBe(135000);
+    expect(vipRes.products[0].vipPricePaise).toBe(135000);
+    expect(vipRes.products[0].coverImageUrl).toBe('https://cdn.example.com/img.webp');
+
+    mockPrisma.customerProfile.findUnique.mockResolvedValueOnce({
+      membershipType: MembershipType.NORMAL,
+    });
+    const normalRes = await service.listCustomerProducts('user-normal');
+    expect(normalRes.isVip).toBe(false);
+    expect(normalRes.products[0].effectivePricePaise).toBe(150000);
+    expect(normalRes.products[0].vipPricePaise).toBeNull();
   });
 
   it('blocks buyNowProduct when stock is insufficient', async () => {
