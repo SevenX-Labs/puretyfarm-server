@@ -19,6 +19,7 @@ import { CustomersModule } from './modules/customers/customers.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { SchedulerModule } from './modules/scheduler/scheduler.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
+import { AdminReportsModule } from './modules/admin-reports/admin-reports.module';
 import { ProductsModule } from './modules/products/products.module';
 
 @Module({
@@ -43,6 +44,7 @@ import { ProductsModule } from './modules/products/products.module';
     OrdersModule,
     SchedulerModule,
     AdminDashboardModule,
+    AdminReportsModule,
     ProductsModule,
   ],
   controllers: [AppController],
