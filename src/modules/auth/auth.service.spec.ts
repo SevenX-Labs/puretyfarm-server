@@ -76,6 +76,8 @@ describe('AuthService', () => {
     findByMobile: jest.fn(),
     createCustomer: jest.fn(),
     findOrCreateByMobile: jest.fn(),
+    findOrCreateByMobileWithStatus: jest.fn(),
+    getOnboardingSummary: jest.fn(),
     findById: jest.fn(),
     findByEmail: jest.fn(),
     updateEmail: jest.fn(),
@@ -142,6 +144,14 @@ describe('AuthService', () => {
   beforeEach(async () => {
     valkeyStore.clear();
     jest.clearAllMocks();
+    mockUsersService.getOnboardingSummary.mockResolvedValue({
+      name: null,
+      membershipType: 'NORMAL',
+      hasProfile: false,
+      hasAddress: false,
+      hasActivePlan: false,
+      onboardingStep: 'profile_pending',
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -263,12 +273,15 @@ describe('AuthService', () => {
       const hash = await hashValue(plainOtp);
       valkeyStore.set('auth:customer:otp:+919876543210', hash);
 
-      mockUsersService.findOrCreateByMobile.mockResolvedValue({
-        id: 'user-123',
-        mobile: '+919876543210',
-        role: 'CUSTOMER',
-        email: null,
-        emailVerified: false,
+      mockUsersService.findOrCreateByMobileWithStatus.mockResolvedValue({
+        user: {
+          id: 'user-123',
+          mobile: '+919876543210',
+          role: 'CUSTOMER',
+          email: null,
+          emailVerified: false,
+        },
+        isNewUser: true,
       });
 
       mockPrismaService.session.create.mockResolvedValue({
@@ -284,13 +297,16 @@ describe('AuthService', () => {
       expect(response.success).toBe(true);
       expect(response.accessToken).toBeDefined();
       expect(response.refreshToken).toBeDefined();
+      expect(response.isNewUser).toBe(true);
+      expect(response.onboardingStep).toBe('profile_pending');
       expect(response.user.id).toBe('user-123');
+      expect(response.user.onboardingStep).toBe('profile_pending');
 
       // OTP must be single-use: deleted from Valkey
       expect(valkeyStore.has('auth:customer:otp:+919876543210')).toBe(false);
     });
 
-    it('should use existing customer on login without creating duplicate', async () => {
+    it('should use existing customer on login without creating duplicate and return complete onboardingStep', async () => {
       const plainOtp = '654321';
       const hash = await hashValue(plainOtp);
       valkeyStore.set('auth:customer:otp:+919876543210', hash);
@@ -302,7 +318,18 @@ describe('AuthService', () => {
         email: 'test@example.com',
         emailVerified: true,
       };
-      mockUsersService.findOrCreateByMobile.mockResolvedValue(existingUser);
+      mockUsersService.findOrCreateByMobileWithStatus.mockResolvedValue({
+        user: existingUser,
+        isNewUser: false,
+      });
+      mockUsersService.getOnboardingSummary.mockResolvedValue({
+        name: 'Sahil Hode',
+        membershipType: 'VIP',
+        hasProfile: true,
+        hasAddress: true,
+        hasActivePlan: true,
+        onboardingStep: 'complete',
+      });
       mockPrismaService.session.create.mockResolvedValue({ id: 'sess-1' });
 
       const response = await service.customerVerifyOtp({
@@ -311,9 +338,13 @@ describe('AuthService', () => {
       });
 
       expect(response.user.id).toBe('existing-user-1');
-      expect(mockUsersService.findOrCreateByMobile).toHaveBeenCalledWith(
-        '+919876543210',
-      );
+      expect(response.isNewUser).toBe(false);
+      expect(response.onboardingStep).toBe('complete');
+      expect(response.user.name).toBe('Sahil Hode');
+      expect(response.user.onboardingStep).toBe('complete');
+      expect(
+        mockUsersService.findOrCreateByMobileWithStatus,
+      ).toHaveBeenCalledWith('+919876543210');
     });
 
     it('should throw BadRequestException if OTP expired or not found', async () => {
@@ -350,12 +381,15 @@ describe('AuthService', () => {
       const hash = await hashValue(plainOtp);
       valkeyStore.set('auth:customer:otp:+919876543210', hash);
 
-      mockUsersService.findOrCreateByMobile.mockResolvedValue({
-        id: 'user-x',
-        mobile: '+919876543210',
-        role: 'CUSTOMER',
-        email: null,
-        emailVerified: false,
+      mockUsersService.findOrCreateByMobileWithStatus.mockResolvedValue({
+        user: {
+          id: 'user-x',
+          mobile: '+919876543210',
+          role: 'CUSTOMER',
+          email: null,
+          emailVerified: false,
+        },
+        isNewUser: false,
       });
       mockPrismaService.session.create.mockResolvedValue({ id: 'sess-x' });
 
@@ -508,11 +542,21 @@ describe('AuthService', () => {
         updatedAt: new Date(),
       };
       mockUsersService.findById.mockResolvedValue(user);
+      mockUsersService.getOnboardingSummary.mockResolvedValue({
+        name: 'Sahil Hode',
+        membershipType: 'NORMAL',
+        hasProfile: true,
+        hasAddress: true,
+        hasActivePlan: false,
+        onboardingStep: 'complete',
+      });
 
       const result = await service.customerGetMe('user-123');
       expect(result.id).toBe('user-123');
       expect(result.mobile).toBe('+919876543210');
       expect(result.emailVerified).toBe(true);
+      expect(result.name).toBe('Sahil Hode');
+      expect(result.onboardingStep).toBe('complete');
     });
   });
 

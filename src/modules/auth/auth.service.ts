@@ -264,7 +264,8 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired OTP');
     }
 
-    const user = await this.usersService.findOrCreateByMobile(normalizedMobile);
+    const { user, isNewUser } =
+      await this.usersService.findOrCreateByMobileWithStatus(normalizedMobile);
 
     // Authorize MPIN reset for 15 minutes after successful OTP verification.
     await this.valkeyService.set(
@@ -308,27 +309,43 @@ export class AuthService {
       AuthService.refreshTokenContext(sessionId),
     );
 
-    await this.prisma.session.create({
-      data: {
-        id: sessionId,
-        userId: user.id,
-        refreshTokenHash,
-        expiresAt: sessionExpiresAt,
-      },
-    });
+    const defaultSummary = {
+      name: null,
+      membershipType: 'NORMAL' as const,
+      onboardingStep: 'profile_pending' as const,
+    };
+
+    const [, onboardingSummary] = await Promise.all([
+      this.prisma.session.create({
+        data: {
+          id: sessionId,
+          userId: user.id,
+          refreshTokenHash,
+          expiresAt: sessionExpiresAt,
+        },
+      }),
+      isNewUser
+        ? Promise.resolve(defaultSummary)
+        : this.usersService.getOnboardingSummary(user.id),
+    ]);
 
     return {
       success: true,
       message: 'Authentication successful',
       accessToken,
       refreshToken,
+      isNewUser,
+      onboardingStep: onboardingSummary.onboardingStep,
       user: {
         id: user.id,
         mobile: user.mobile,
+        name: onboardingSummary.name,
         email: user.email,
         emailVerified: user.emailVerified,
         role: user.role,
         isMpinSet: !!user.mpinHash,
+        membershipType: onboardingSummary.membershipType,
+        onboardingStep: onboardingSummary.onboardingStep,
       },
     };
   }
@@ -445,14 +462,20 @@ export class AuthService {
   }
 
   async customerGetMe(userId: string) {
-    const user = await this.usersService.findById(userId);
+    const [user, onboardingSummary] = await Promise.all([
+      this.usersService.findById(userId),
+      this.usersService.getOnboardingSummary(userId),
+    ]);
     return {
       id: user.id,
       mobile: user.mobile,
+      name: onboardingSummary.name,
       email: user.email,
       emailVerified: user.emailVerified,
       role: user.role,
       isMpinSet: !!user.mpinHash,
+      membershipType: onboardingSummary.membershipType,
+      onboardingStep: onboardingSummary.onboardingStep,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };

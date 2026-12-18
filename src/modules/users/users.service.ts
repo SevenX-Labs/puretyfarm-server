@@ -1,6 +1,30 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma, Role, User } from '@prisma/client';
+import { MembershipType, Prisma, Role, User } from '@prisma/client';
+
+export type CustomerOnboardingStep =
+  | 'profile_pending'
+  | 'location_pending'
+  | 'complete';
+
+export interface CustomerOnboardingSummary {
+  name: string | null;
+  membershipType: MembershipType;
+  hasProfile: boolean;
+  hasAddress: boolean;
+  hasActivePlan: boolean;
+  onboardingStep: CustomerOnboardingStep;
+}
+
+function isPlaceholderCustomerName(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  return (
+    normalized.length === 0 ||
+    normalized.startsWith('customer (') ||
+    normalized === 'customer' ||
+    normalized === 'customer user'
+  );
+}
 
 @Injectable()
 export class UsersService {
@@ -39,13 +63,25 @@ export class UsersService {
    * re-fetch the winner's record instead of surfacing an internal error.
    */
   async findOrCreateByMobile(mobile: string): Promise<User> {
+    const { user } = await this.findOrCreateByMobileWithStatus(mobile);
+    return user;
+  }
+
+  /**
+   * Returns `{ user, isNewUser }` for `mobile`, creating a customer if none
+   * exists while distinguishing brand-new signups from returning accounts.
+   */
+  async findOrCreateByMobileWithStatus(
+    mobile: string,
+  ): Promise<{ user: User; isNewUser: boolean }> {
     const existing = await this.findByMobile(mobile);
     if (existing) {
-      return existing;
+      return { user: existing, isNewUser: false };
     }
 
     try {
-      return await this.createCustomer(mobile);
+      const created = await this.createCustomer(mobile);
+      return { user: created, isNewUser: true };
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -53,11 +89,63 @@ export class UsersService {
       ) {
         const raced = await this.findByMobile(mobile);
         if (raced) {
-          return raced;
+          return { user: raced, isNewUser: false };
         }
       }
       throw error;
     }
+  }
+
+  /**
+   * Computes a customer's onboarding status and display name in one lightweight query.
+   */
+  async getOnboardingSummary(
+    userId: string,
+  ): Promise<CustomerOnboardingSummary> {
+    const record = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        customerProfile: {
+          select: {
+            firstName: true,
+            lastName: true,
+            membershipType: true,
+          },
+        },
+        _count: {
+          select: {
+            addresses: true,
+            planSelections: true,
+            orders: true,
+          },
+        },
+      },
+    });
+
+    const profile = record?.customerProfile ?? null;
+    const rawName = profile
+      ? `${profile.firstName || ''} ${profile.lastName || ''}`.trim()
+      : '';
+    const hasProfile = Boolean(profile && !isPlaceholderCustomerName(rawName));
+    const hasAddress = (record?._count.addresses ?? 0) > 0;
+    const hasActivePlan =
+      (record?._count.planSelections ?? 0) + (record?._count.orders ?? 0) > 0;
+
+    let onboardingStep: CustomerOnboardingStep = 'complete';
+    if (!hasProfile) {
+      onboardingStep = 'profile_pending';
+    } else if (!hasAddress && !hasActivePlan) {
+      onboardingStep = 'location_pending';
+    }
+
+    return {
+      name: hasProfile ? rawName : null,
+      membershipType: profile?.membershipType ?? MembershipType.NORMAL,
+      hasProfile,
+      hasAddress,
+      hasActivePlan,
+      onboardingStep,
+    };
   }
 
   async updateEmail(

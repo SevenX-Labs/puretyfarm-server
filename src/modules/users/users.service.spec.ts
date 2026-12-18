@@ -84,4 +84,76 @@ describe('UsersService', () => {
       ).rejects.toThrow('db down');
     });
   });
+
+  describe('findOrCreateByMobileWithStatus', () => {
+    it('flags existing users with isNewUser=false and newly created users with isNewUser=true', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: 'existing-1',
+        mobile: '+919876543210',
+      });
+      const existing =
+        await service.findOrCreateByMobileWithStatus('+919876543210');
+      expect(existing.isNewUser).toBe(false);
+      expect(existing.user.id).toBe('existing-1');
+
+      mockPrismaService.user.findUnique.mockResolvedValueOnce(null);
+      mockPrismaService.user.create.mockResolvedValueOnce({
+        id: 'created-1',
+        mobile: '+919999999999',
+      });
+      const created =
+        await service.findOrCreateByMobileWithStatus('+919999999999');
+      expect(created.isNewUser).toBe(true);
+      expect(created.user.id).toBe('created-1');
+    });
+  });
+
+  describe('getOnboardingSummary', () => {
+    it('returns complete when profile and address exist', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        customerProfile: {
+          firstName: 'Sahil',
+          lastName: 'Hode',
+          membershipType: 'VIP',
+        },
+        _count: { addresses: 1, planSelections: 0, orders: 0 },
+      });
+
+      const summary = await service.getOnboardingSummary('u1');
+      expect(summary).toEqual({
+        name: 'Sahil Hode',
+        membershipType: 'VIP',
+        hasProfile: true,
+        hasAddress: true,
+        hasActivePlan: false,
+        onboardingStep: 'complete',
+      });
+    });
+
+    it('returns location_pending when profile exists without address or plans', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        customerProfile: {
+          firstName: 'Rakesh',
+          lastName: 'Singh',
+          membershipType: 'NORMAL',
+        },
+        _count: { addresses: 0, planSelections: 0, orders: 0 },
+      });
+
+      const summary = await service.getOnboardingSummary('u2');
+      expect(summary.onboardingStep).toBe('location_pending');
+      expect(summary.name).toBe('Rakesh Singh');
+    });
+
+    it('returns profile_pending when customerProfile is missing', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        customerProfile: null,
+        _count: { addresses: 0, planSelections: 0, orders: 0 },
+      });
+
+      const summary = await service.getOnboardingSummary('u3');
+      expect(summary.onboardingStep).toBe('profile_pending');
+      expect(summary.name).toBeNull();
+    });
+  });
 });
