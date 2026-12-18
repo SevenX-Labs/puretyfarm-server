@@ -2922,4 +2922,49 @@ describe('PlansService', () => {
       expect(schedule.start.toISOString()).toBe('2026-10-25T00:00:00.000Z');
     });
   });
+
+  describe('reconcileOrphanedPlanQuotes (batched & throttled)', () => {
+    it('batches lookups instead of querying per-quote and honors cooldown', async () => {
+      const prevPlanSelFindMany = mockPrisma.planSelection.findMany;
+      const prevWalletFindMany = mockPrisma.wallet.findMany;
+      const prevPayment = mockPrisma.payment;
+      const prevPlanQuote = mockPrisma.planQuote;
+
+      try {
+        const createdAt = new Date();
+        mockPrisma.planQuote = {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'q-1', userId: 'u-1', totalSellingAmount: 66500, createdAt },
+            { id: 'q-2', userId: 'u-2', totalSellingAmount: 270000, createdAt },
+            { id: 'q-3', userId: 'u-1', totalSellingAmount: 10000, createdAt },
+          ]),
+        };
+        mockPrisma.planSelection.findMany = jest
+          .fn()
+          .mockResolvedValue([{ userId: 'u-1' }]);
+        mockPrisma.payment = {
+          findMany: jest.fn().mockResolvedValue([]),
+        };
+        mockPrisma.wallet.findMany = jest
+          .fn()
+          .mockResolvedValue([{ userId: 'u-2', balancePaise: 0 }]);
+
+        await service.reconcileOrphanedPlanQuotes(true);
+
+        expect(mockPrisma.planQuote.findMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.planSelection.findMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.payment.findMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.wallet.findMany).toHaveBeenCalledTimes(1);
+
+        // Second call within cooldown window must skip DB scans
+        await service.reconcileOrphanedPlanQuotes();
+        expect(mockPrisma.planQuote.findMany).toHaveBeenCalledTimes(1);
+      } finally {
+        mockPrisma.planSelection.findMany = prevPlanSelFindMany;
+        mockPrisma.wallet.findMany = prevWalletFindMany;
+        mockPrisma.payment = prevPayment;
+        mockPrisma.planQuote = prevPlanQuote;
+      }
+    });
+  });
 });

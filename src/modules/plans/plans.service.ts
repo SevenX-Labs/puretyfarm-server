@@ -521,6 +521,9 @@ export function toAdminPlanResponse(
 @Injectable()
 export class PlansService implements OnModuleInit {
   private readonly logger = new Logger(PlansService.name);
+  private lastReconcileAt = 0;
+  private reconcileInFlight: Promise<void> | null = null;
+  private static readonly RECONCILE_COOLDOWN_MS = 60_000;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -536,70 +539,128 @@ export class PlansService implements OnModuleInit {
    * Automatically heals / enrolls any plan quotes where payment was completed
    * or wallet was funded, but the client browser disconnected before confirming the plan.
    */
-  async reconcileOrphanedPlanQuotes(): Promise<void> {
-    try {
-      if (!this.prisma?.planQuote?.findMany) return;
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60_000);
-      const candidates = await this.prisma.planQuote.findMany({
-        where: {
-          createdAt: { gte: thirtyDaysAgo },
-          status: { in: [PlanQuoteStatus.PENDING, PlanQuoteStatus.EXPIRED] },
-          selections: { none: {} },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+  async reconcileOrphanedPlanQuotes(force = false): Promise<void> {
+    if (this.reconcileInFlight) {
+      return this.reconcileInFlight;
+    }
+    const now = Date.now();
+    if (!force && now - this.lastReconcileAt < PlansService.RECONCILE_COOLDOWN_MS) {
+      return;
+    }
 
-      for (const quote of candidates) {
-        const existingSelection = await this.prisma.planSelection?.findFirst?.({
+    this.reconcileInFlight = (async () => {
+      try {
+        if (!this.prisma?.planQuote?.findMany) return;
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60_000);
+        const candidates = await this.prisma.planQuote.findMany({
           where: {
-            userId: quote.userId,
-            status: {
-              in: [
-                PlanSelectionStatus.ACTIVE,
-                PlanSelectionStatus.PENDING_APPROVAL,
-                PlanSelectionStatus.CONFIRMED,
-              ],
-            },
+            createdAt: { gte: thirtyDaysAgo },
+            status: { in: [PlanQuoteStatus.PENDING, PlanQuoteStatus.EXPIRED] },
+            selections: { none: {} },
           },
+          orderBy: { createdAt: 'desc' },
         });
-        if (existingSelection) continue;
+        this.lastReconcileAt = Date.now();
 
-        const matchingPayment = await (this.prisma as any).payment?.findFirst?.({
-          where: {
-            userId: quote.userId,
-            status: 'SUCCESS',
-            amountPaise: { gte: quote.totalSellingAmount },
-            createdAt: { gte: new Date(quote.createdAt.getTime() - 60 * 60_000) },
-          },
-        });
+        if (candidates.length === 0) return;
 
-        const wallet = await this.prisma.wallet?.findUnique?.({
-          where: { userId: quote.userId },
-        });
+        const candidateUserIds = Array.from(
+          new Set(candidates.map((q) => q.userId)),
+        );
+        const earliestQuoteMs = Math.min(
+          ...candidates.map((q) => q.createdAt.getTime()),
+        );
+        const earliestPaymentWindow = new Date(earliestQuoteMs - 60 * 60_000);
 
-        const isFunded =
-          !!matchingPayment ||
-          ((wallet?.balancePaise ?? 0) >= quote.totalSellingAmount);
+        const [activeSelections, successfulPayments, wallets] =
+          await Promise.all([
+            this.prisma.planSelection?.findMany
+              ? this.prisma.planSelection.findMany({
+                  where: {
+                    userId: { in: candidateUserIds },
+                    status: {
+                      in: [
+                        PlanSelectionStatus.ACTIVE,
+                        PlanSelectionStatus.PENDING_APPROVAL,
+                        PlanSelectionStatus.CONFIRMED,
+                      ],
+                    },
+                  },
+                  select: { userId: true },
+                })
+              : Promise.resolve([]),
+            (this.prisma as any).payment?.findMany
+              ? (this.prisma as any).payment.findMany({
+                  where: {
+                    userId: { in: candidateUserIds },
+                    status: 'SUCCESS',
+                    createdAt: { gte: earliestPaymentWindow },
+                  },
+                  select: { userId: true, amountPaise: true, createdAt: true },
+                })
+              : Promise.resolve([]),
+            this.prisma.wallet?.findMany
+              ? this.prisma.wallet.findMany({
+                  where: { userId: { in: candidateUserIds } },
+                  select: { userId: true, balancePaise: true },
+                })
+              : Promise.resolve([]),
+          ]);
 
-        if (isFunded) {
-          this.logger.log(
-            `Auto-reconciling paid plan quote ${quote.id} for user ${quote.userId}`,
+        const activeUsers = new Set(
+          (activeSelections || []).map((s: { userId: string }) => s.userId),
+        );
+        const paymentsByUser = new Map<
+          string,
+          Array<{ amountPaise: number; createdAt: Date }>
+        >();
+        for (const p of successfulPayments || []) {
+          const list = paymentsByUser.get(p.userId) ?? [];
+          list.push(p);
+          paymentsByUser.set(p.userId, list);
+        }
+        const walletBalanceByUser = new Map<string, number>();
+        for (const w of wallets || []) {
+          walletBalanceByUser.set(w.userId, w.balancePaise ?? 0);
+        }
+
+        for (const quote of candidates) {
+          if (activeUsers.has(quote.userId)) continue;
+
+          const minPaymentTime = quote.createdAt.getTime() - 60 * 60_000;
+          const userPayments = paymentsByUser.get(quote.userId) ?? [];
+          const hasMatchingPayment = userPayments.some(
+            (p) =>
+              p.amountPaise >= quote.totalSellingAmount &&
+              p.createdAt.getTime() >= minPaymentTime,
           );
-          try {
-            await this.confirmPlan(quote.userId, {
-              quoteId: quote.id,
-              paymentMethod: PlanPaymentMethod.WALLET,
-            });
-          } catch (err) {
-            this.logger.warn(
-              `Failed to auto-reconcile quote ${quote.id}: ${err}`,
+          const walletBalance = walletBalanceByUser.get(quote.userId) ?? 0;
+
+          if (hasMatchingPayment || walletBalance >= quote.totalSellingAmount) {
+            this.logger.log(
+              `Auto-reconciling paid plan quote ${quote.id} for user ${quote.userId}`,
             );
+            try {
+              await this.confirmPlan(quote.userId, {
+                quoteId: quote.id,
+                paymentMethod: PlanPaymentMethod.WALLET,
+              });
+              activeUsers.add(quote.userId);
+            } catch (err) {
+              this.logger.warn(
+                `Failed to auto-reconcile quote ${quote.id}: ${err}`,
+              );
+            }
           }
         }
+      } catch (err) {
+        this.logger.warn(`Error during reconcileOrphanedPlanQuotes: ${err}`);
+      } finally {
+        this.reconcileInFlight = null;
       }
-    } catch (err) {
-      this.logger.warn(`Error during reconcileOrphanedPlanQuotes: ${err}`);
-    }
+    })();
+
+    return this.reconcileInFlight;
   }
 
   // ── Plans Overview ──────────────────────────────────────────────
