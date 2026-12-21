@@ -4,6 +4,7 @@ import {
   AdminReportsQueryDto,
   ReportStatusFilter,
 } from './dto/admin-reports-query.dto';
+import { CustomerCalendarQueryDto } from './dto/customer-calendar-query.dto';
 
 export type CustomerReportRowStatus =
   | 'DELIVERED'
@@ -72,6 +73,42 @@ export interface MilkRequirementDailyRow {
   cancelledLitres: number;
   rescheduledOutLitres: number;
   rescheduledInLitres: number;
+}
+
+export interface CustomerCalendarDay {
+  date: string;
+  dayOfMonth: number;
+  status: CustomerReportRowStatus | 'NONE';
+  hasRescheduledIn: boolean;
+  totalLitres: number;
+  events: CustomerDeliveryReportRow[];
+}
+
+export interface CustomerCalendarResponse {
+  customer: {
+    id: string;
+    name: string;
+    mobile: string;
+    areaName: string;
+    planType: string | null;
+    planStatus: string | null;
+  };
+  month: string;
+  period: {
+    from: string;
+    to: string;
+    days: number;
+  };
+  summary: CustomerDeliverySummary & {
+    deliveredDays: number;
+    scheduledDays: number;
+    skippedDays: number;
+    pausedDays: number;
+    cancelledDays: number;
+    rescheduledDays: number;
+    notDeliveredDays: number;
+  };
+  days: CustomerCalendarDay[];
 }
 
 export interface MilkRequirementAreaRow {
@@ -855,6 +892,132 @@ export class AdminReportsService {
       },
       ...milkReport,
       areas,
+    };
+  }
+
+  async getCustomerCalendar(
+    query: CustomerCalendarQueryDto,
+  ): Promise<CustomerCalendarResponse> {
+    const todayStr = getTodayISTStr();
+    const monthStr = query.month || todayStr.slice(0, 7);
+    const [yearNum, monthNum] = monthStr.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+    const fromStr = `${monthStr}-01`;
+    const toStr = `${monthStr}-${String(lastDay).padStart(2, '0')}`;
+    const fromDate = toUtcDateOnly(fromStr);
+    const toDate = toUtcDateOnly(toStr);
+    const dates = enumerateDates(fromStr, toStr);
+
+    const [userRecord, loaded] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: query.customerId },
+        select: USER_WITH_AREA_SELECT,
+      }),
+      this.loadNormalizedEvents(fromDate, toDate, dates),
+    ]);
+
+    const customerRows = loaded.rows.filter(
+      (r) => r.customerId === query.customerId,
+    );
+    const summary = this.summarizeCustomerRows(customerRows);
+
+    const eventsByDate = new Map<string, CustomerDeliveryReportRow[]>();
+    for (const row of customerRows) {
+      const list = eventsByDate.get(row.date) ?? [];
+      list.push(row);
+      eventsByDate.set(row.date, list);
+    }
+
+    const statusPriority: Record<CustomerReportRowStatus, number> = {
+      DELIVERED: 6,
+      SCHEDULED: 5,
+      PAUSED: 4,
+      SKIPPED: 3,
+      CANCELLED: 2,
+      RESCHEDULED_OUT: 1,
+    };
+
+    let deliveredDays = 0;
+    let scheduledDays = 0;
+    let skippedDays = 0;
+    let pausedDays = 0;
+    let cancelledDays = 0;
+    let rescheduledDays = 0;
+
+    const days: CustomerCalendarDay[] = dates.map((dateStr, idx) => {
+      const dayEvents = eventsByDate.get(dateStr) ?? [];
+      let primaryStatus: CustomerReportRowStatus | 'NONE' = 'NONE';
+      let hasRescheduledIn = false;
+      let totalLitres = 0;
+
+      for (const ev of dayEvents) {
+        if (ev.isRescheduledIn) hasRescheduledIn = true;
+        if (ev.reportStatus === 'DELIVERED' || ev.reportStatus === 'SCHEDULED') {
+          totalLitres += ev.quantityLitres;
+        }
+        if (
+          primaryStatus === 'NONE' ||
+          statusPriority[ev.reportStatus] > statusPriority[primaryStatus]
+        ) {
+          primaryStatus = ev.reportStatus;
+        }
+      }
+
+      if (totalLitres === 0 && dayEvents.length > 0) {
+        totalLitres = dayEvents.reduce((sum, ev) => sum + ev.quantityLitres, 0);
+      }
+
+      if (primaryStatus === 'DELIVERED') deliveredDays++;
+      else if (primaryStatus === 'SCHEDULED') scheduledDays++;
+      else if (primaryStatus === 'SKIPPED') skippedDays++;
+      else if (primaryStatus === 'PAUSED') pausedDays++;
+      else if (primaryStatus === 'CANCELLED') cancelledDays++;
+
+      if (hasRescheduledIn || primaryStatus === 'RESCHEDULED_OUT') {
+        rescheduledDays++;
+      }
+
+      return {
+        date: dateStr,
+        dayOfMonth: idx + 1,
+        status: primaryStatus,
+        hasRescheduledIn,
+        totalLitres,
+        events: dayEvents,
+      };
+    });
+
+    const latestEvent = customerRows[0] ?? null;
+    const area = userRecord ? pickUserArea(userRecord) : { areaName: latestEvent?.areaName ?? 'Unassigned Area' };
+
+    return {
+      customer: {
+        id: query.customerId,
+        name: userRecord
+          ? buildCustomerDisplayName(userRecord)
+          : (latestEvent?.customerName ?? 'Customer'),
+        mobile: userRecord?.mobile ?? latestEvent?.customerMobile ?? '',
+        areaName: area.areaName,
+        planType: latestEvent?.planType ?? null,
+        planStatus: latestEvent?.planStatus ?? null,
+      },
+      month: monthStr,
+      period: {
+        from: fromStr,
+        to: toStr,
+        days: dates.length,
+      },
+      summary: {
+        ...summary,
+        deliveredDays,
+        scheduledDays,
+        skippedDays,
+        pausedDays,
+        cancelledDays,
+        rescheduledDays,
+        notDeliveredDays: skippedDays + pausedDays + cancelledDays,
+      },
+      days,
     };
   }
 
