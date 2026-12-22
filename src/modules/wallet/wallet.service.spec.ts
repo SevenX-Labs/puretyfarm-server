@@ -371,6 +371,42 @@ describe('WalletService', () => {
         service.approveCreditRequest('req-1', 'admin-1'),
       ).rejects.toThrow(ConflictException);
     });
+
+    it('rejects manual approval of an ONLINE request whose payment has not succeeded', async () => {
+      tx.walletCreditRequest.updateMany.mockResolvedValue({ count: 1 });
+      tx.walletCreditRequest.findUnique.mockResolvedValue({
+        id: 'req-unpaid',
+        walletId: 'w-1',
+        source: 'ONLINE',
+        amountPaise: 100000,
+        payments: [{ status: 'PENDING' }],
+      });
+
+      await expect(
+        service.approveCreditRequest('req-unpaid', 'admin-1'),
+      ).rejects.toThrow(ConflictException);
+      expect(tx.walletTransaction.create).not.toHaveBeenCalled();
+    });
+
+    it('allows manual approval of an ONLINE request once payment status is SUCCESS', async () => {
+      tx.walletCreditRequest.updateMany.mockResolvedValue({ count: 1 });
+      tx.walletCreditRequest.findUnique.mockResolvedValue({
+        id: 'req-paid',
+        walletId: 'w-1',
+        source: 'ONLINE',
+        amountPaise: 100000,
+        payments: [{ status: 'SUCCESS' }],
+      });
+      tx.$queryRaw.mockResolvedValue([{ balance_paise: 100000 }]);
+      tx.walletTransaction.create.mockResolvedValue({
+        id: 'txn-paid',
+        balanceAfterPaise: 100000,
+      });
+
+      const result = await service.approveCreditRequest('req-paid', 'admin-1');
+      expect(result.success).toBe(true);
+      expect(tx.walletTransaction.create).toHaveBeenCalledTimes(1);
+    });
   });
 
   // ────────────────────────────────────────────

@@ -520,7 +520,27 @@ export class WalletService {
 
     const request = await tx.walletCreditRequest.findUnique({
       where: { id: requestId },
+      include: {
+        payments: {
+          select: { status: true },
+        },
+      },
     });
+
+    if (request!.source === 'ONLINE' && Array.isArray(request!.payments)) {
+      // Prisma always returns an array for the included `payments` relation.
+      // Block approving any ONLINE credit request that has no verified SUCCESS payment.
+      const hasConfirmedPayment = request!.payments.some(
+        (p) => p.status === 'SUCCESS',
+      );
+      if (!hasConfirmedPayment) {
+        throw new ConflictException({
+          error: 'ONLINE_PAYMENT_NOT_CONFIRMED',
+          message:
+            'Cannot approve an online wallet credit request before payment succeeds.',
+        });
+      }
+    }
 
     await this.applyBalanceChange(
       tx,
@@ -628,6 +648,22 @@ export class WalletService {
     const where: any = {};
     if (query.status) where.status = query.status;
     if (query.source) where.source = query.source;
+
+    // Never show abandoned/unpaid ONLINE checkout intents in Pending Approval.
+    // Cash requests, legacy null-source requests, and non-PENDING history rows
+    // remain visible as before.
+    if (!query.status || query.status === WalletCreditRequestStatus.PENDING) {
+      where.AND = [
+        {
+          OR: [
+            { source: { not: 'ONLINE' } },
+            { source: null },
+            { status: { not: WalletCreditRequestStatus.PENDING } },
+            { payments: { some: { status: 'SUCCESS' } } },
+          ],
+        },
+      ];
+    }
     if (query.startDate || query.endDate) {
       where.createdAt = {};
       if (query.startDate) where.createdAt.gte = new Date(query.startDate);
