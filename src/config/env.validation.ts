@@ -89,10 +89,19 @@ export function validateEnv(
   // client can never redirect a payment result anywhere of its choosing.
   const apiBaseUrl = requireNonEmpty('PUBLIC_API_BASE_URL');
 
-  // Frontend page the customer's browser is redirected to after the gateway
-  // returns them. Must be absolute so the 302 cannot be turned into an open
-  // redirect by a relative path.
-  const resultRedirectUrl = requireNonEmpty('PAYMENT_RESULT_REDIRECT_URL');
+  // Frontend page the customer's browser is redirected to after a WEB checkout
+  // returns them. Optional so deployments that rely on the default web URL or
+  // mobile SDK + webhook flows do not fail at boot; validated when present.
+  const rawResultRedirectUrl = config['PAYMENT_RESULT_REDIRECT_URL'];
+  const resultRedirectUrl =
+    typeof rawResultRedirectUrl === 'string' ? rawResultRedirectUrl.trim() : '';
+  if (
+    rawResultRedirectUrl !== undefined &&
+    rawResultRedirectUrl !== '' &&
+    typeof rawResultRedirectUrl !== 'string'
+  ) {
+    errors.push('PAYMENT_RESULT_REDIRECT_URL must be an absolute URL');
+  }
 
   const requireAbsoluteHttpUrl = (key: string, value: string): void => {
     if (!value) return;

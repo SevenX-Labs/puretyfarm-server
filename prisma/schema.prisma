@@ -48,6 +48,7 @@ model User {
   payments        Payment[]
   cashCollections CashCollection[]
   productReviews  ProductReview[]
+  vipEnrollments  CustomerVipEnrollment[]
 
   mpinHash           String?
   mpinCreatedAt      DateTime?
@@ -402,6 +403,7 @@ model PlanSelection {
   changeRequests ManageDeliveryChangeRequest[]
   orders         Order[]
   cashCollection CashCollection?
+  vipEnrollment  CustomerVipEnrollment?
 
   @@index([userId])
   @@index([planType])
@@ -1018,4 +1020,52 @@ model ProductReview {
   @@unique([productId, userId])
   @@index([productId, isVisible, createdAt])
   @@map("product_reviews")
+}
+
+// --------------------------------------------------------------------------
+// VIP Membership Plans (4th Plan option — links directly to a MONTHLY
+// PlanSelection so daily qty, alternate days, pause/skip/reschedule and
+// per-delivery wallet billing behave identically to Monthly).
+// --------------------------------------------------------------------------
+
+model VipMembershipPlan {
+  id               String   @id @default(uuid())
+  name             String
+  topupAmountPaise Int
+  cashbackPaise    Int      @default(0)
+  benefits         String[] @default([])
+  isActive         Boolean  @default(true)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  enrollments CustomerVipEnrollment[]
+
+  @@index([isActive, sortOrder])
+  @@map("vip_membership_plans")
+}
+
+model CustomerVipEnrollment {
+  id                        String    @id @default(uuid())
+  userId                    String
+  vipPlanId                 String
+  planSelectionId           String?   @unique
+  topupAmountPaise          Int
+  cashbackPaise             Int
+  status                    String    @default("PENDING")
+  cashbackCredited          Boolean   @default(false)
+  cashbackCreditedAt        DateTime?
+  cashbackCreditedByAdminId String?
+  adminNote                 String?
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vipPlan       VipMembershipPlan @relation(fields: [vipPlanId], references: [id])
+  planSelection PlanSelection?    @relation(fields: [planSelectionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([vipPlanId])
+  @@index([status])
+  @@map("customer_vip_enrollments")
 }

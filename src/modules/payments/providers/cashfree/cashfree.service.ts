@@ -65,6 +65,16 @@ export class CashfreeService implements IPaymentProvider {
     const cleanPhone = this.normalizeIndianPhone(input.customerPhone);
     const customerId = this.sanitizeId(`cust_${cleanPhone}`);
 
+    const isSdk = input.channel === 'SDK';
+    const orderMeta: { return_url?: string; notify_url: string } = {
+      notify_url: this.buildNotifyUrl(),
+    };
+    if (!isSdk) {
+      // Only attach browser return_url for WEB checkouts. Native mobile SDK
+      // payments stay inside the app and settle via webhook + verify API.
+      orderMeta.return_url = this.buildReturnUrl(input.transactionId);
+    }
+
     const response = await this.client.createOrder({
       order_id: input.transactionId,
       order_amount: orderAmountRupees,
@@ -75,10 +85,7 @@ export class CashfreeService implements IPaymentProvider {
         customer_email: input.customerEmail || undefined,
         customer_phone: cleanPhone,
       },
-      order_meta: {
-        return_url: this.buildReturnUrl(input.transactionId),
-        notify_url: this.buildNotifyUrl(),
-      },
+      order_meta: orderMeta,
       order_note: (input.productInfo || 'PuretyFarm Payment').slice(0, 200),
     });
 

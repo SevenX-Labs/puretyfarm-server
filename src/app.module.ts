@@ -21,6 +21,7 @@ import { SchedulerModule } from './modules/scheduler/scheduler.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
 import { AdminReportsModule } from './modules/admin-reports/admin-reports.module';
 import { ProductsModule } from './modules/products/products.module';
+import { VipPlansModule } from './modules/vip-plans/vip-plans.module';
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { ProductsModule } from './modules/products/products.module';
     AdminDashboardModule,
     AdminReportsModule,
     ProductsModule,
+    VipPlansModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -90,11 +90,9 @@ describe('validateEnv', () => {
     expect(() => validateEnv(rest)).toThrow(/PUBLIC_API_BASE_URL is required/);
   });
 
-  it('throws when PAYMENT_RESULT_REDIRECT_URL is missing', () => {
+  it('allows omitting PAYMENT_RESULT_REDIRECT_URL', () => {
     const { PAYMENT_RESULT_REDIRECT_URL, ...rest } = base;
-    expect(() => validateEnv(rest)).toThrow(
-      /PAYMENT_RESULT_REDIRECT_URL is required/,
-    );
+    expect(() => validateEnv(rest)).not.toThrow();
   });
 
   it('rejects a non-absolute PUBLIC_API_BASE_URL', () => {

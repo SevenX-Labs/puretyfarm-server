@@ -62,6 +62,32 @@ describe('CashfreeService', () => {
     expect(result.redirectUrl).toContain('session_abc123');
   });
 
+  it('omits return_url for mobile SDK payments while keeping webhook notify_url', async () => {
+    mockClient.createOrder.mockResolvedValue({
+      cf_order_id: '123457',
+      order_id: 'PF_TXN_SDK_1',
+      order_status: 'ACTIVE',
+      payment_session_id: 'session_sdk_123',
+    });
+
+    const result = await service.createPayment({
+      transactionId: 'PF_TXN_SDK_1',
+      amountPaise: 50000,
+      productInfo: 'Wallet Top-up',
+      customerFirstName: 'Sahil',
+      customerPhone: '+919876543210',
+      channel: 'SDK',
+    });
+
+    const calledArg = mockClient.createOrder.mock.calls[0][0];
+    expect(calledArg.order_meta.return_url).toBeUndefined();
+    expect(calledArg.order_meta.notify_url).toBe(
+      'https://api.puretyfarm.in/api/v1/webhooks/cashfree',
+    );
+    expect(result.method).toBe('SDK');
+    expect(result.token).toBe('session_sdk_123');
+  });
+
   it('verifies a paid order from Cashfree API', async () => {
     mockClient.getOrder.mockResolvedValue({
       cf_order_id: '123456',
