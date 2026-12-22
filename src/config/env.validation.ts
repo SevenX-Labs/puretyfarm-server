@@ -50,25 +50,27 @@ export function validateEnv(
   requireNonEmpty('GEOAPIFY_API_KEY');
   requireNonEmpty('GEOAPIFY_BASE_URL');
 
-  // PhonePe merchant credentials (the ACTIVE payment gateway). Required so a
+  // Cashfree merchant credentials (the ACTIVE payment gateway). Required so a
   // misconfigured deployment fails at boot rather than when a customer tries
   // to pay. The secrets are read here only to assert presence, and are never
   // logged, persisted, or returned in any API response.
-  requireNonEmpty('PHONEPE_CLIENT_ID');
-  requireNonEmpty('PHONEPE_CLIENT_SECRET');
-  requireNonEmpty('PHONEPE_CLIENT_VERSION');
+  requireNonEmpty('CASHFREE_APP_ID');
+  requireNonEmpty('CASHFREE_SECRET_KEY');
 
-  // PhonePe webhook credentials, as configured against the webhook URL in the
-  // PhonePe dashboard. PhonePe authenticates each webhook by setting the
-  // Authorization header to SHA256(username:password), so without these the
-  // webhook endpoint cannot authenticate anything and would reject every
-  // event. Required at boot for exactly that reason.
-  requireNonEmpty('PHONEPE_WEBHOOK_USERNAME');
-  requireNonEmpty('PHONEPE_WEBHOOK_PASSWORD');
+  // Cashfree environment selector. Optional: validated only when present.
+  const cashfreeEnv = config['CASHFREE_ENV'];
+  if (cashfreeEnv !== undefined) {
+    const allowed = ['PRODUCTION', 'SANDBOX'];
+    if (
+      typeof cashfreeEnv !== 'string' ||
+      !allowed.includes(cashfreeEnv.trim().toUpperCase())
+    ) {
+      errors.push(`CASHFREE_ENV must be one of: ${allowed.join(', ')}`);
+    }
+  }
 
-  // PhonePe environment selector. Optional: the provider defaults to
-  // PRODUCTION, so an unset value never silently points live traffic at the
-  // sandbox. Validated only when present, so a typo cannot do so either.
+  // Legacy PhonePe environment selector: kept optional so historical rollback
+  // configs remain valid without blocking Cashfree-only deployments.
   const phonePeEnv = config['PHONEPE_ENV'];
   if (phonePeEnv !== undefined) {
     const allowed = ['PRODUCTION', 'SANDBOX', 'UAT', 'PREPROD'];

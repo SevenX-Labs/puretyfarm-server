@@ -326,12 +326,40 @@ export class CashfreeService implements IPaymentProvider {
     return succeeded || payments[0];
   }
 
-  private buildReturnUrl(transactionId: string): string {
-    const base = (
+  private resolveFrontendOrigin(): string {
+    const explicit =
       this.configService.get<string>('PAYMENT_RETURN_BASE_URL') ||
-      this.configService.get<string>('APP_PUBLIC_URL') ||
-      CASHFREE_DEFAULT_RETURN_BASE_URL
-    ).replace(/\/+$/, '');
+      this.configService.get<string>('APP_PUBLIC_URL');
+    if (explicit?.trim()) return explicit.trim().replace(/\/+$/, '');
+
+    const resultUrl = this.configService
+      .get<string>('PAYMENT_RESULT_REDIRECT_URL')
+      ?.trim();
+    if (resultUrl) {
+      try {
+        return new URL(resultUrl).origin;
+      } catch {
+        // fall through to default
+      }
+    }
+
+    return CASHFREE_DEFAULT_RETURN_BASE_URL;
+  }
+
+  private buildReturnUrl(transactionId: string): string {
+    const resultUrl = this.configService
+      .get<string>('PAYMENT_RESULT_REDIRECT_URL')
+      ?.trim();
+    if (resultUrl) {
+      try {
+        const parsed = new URL(resultUrl);
+        parsed.searchParams.set('transactionId', transactionId);
+        return parsed.toString();
+      } catch {
+        // fall through to origin-based URL
+      }
+    }
+    const base = this.resolveFrontendOrigin();
     return `${base}/payment/result?transactionId=${encodeURIComponent(transactionId)}`;
   }
 
@@ -339,6 +367,7 @@ export class CashfreeService implements IPaymentProvider {
     const explicit = this.configService.get<string>('CASHFREE_WEBHOOK_URL')?.trim();
     if (explicit) return explicit;
     const apiBase = (
+      this.configService.get<string>('PUBLIC_API_BASE_URL') ||
       this.configService.get<string>('API_PUBLIC_URL') ||
       'https://api.puretyfarm.in'
     ).replace(/\/+$/, '');
@@ -346,11 +375,7 @@ export class CashfreeService implements IPaymentProvider {
   }
 
   private buildHostedCheckoutUrl(paymentSessionId: string): string {
-    const returnBase = (
-      this.configService.get<string>('PAYMENT_RETURN_BASE_URL') ||
-      this.configService.get<string>('APP_PUBLIC_URL') ||
-      CASHFREE_DEFAULT_RETURN_BASE_URL
-    ).replace(/\/+$/, '');
+    const returnBase = this.resolveFrontendOrigin();
     const mode =
       this.client.environment === 'PRODUCTION' ? 'production' : 'sandbox';
     return `${returnBase}/payment/cashfree?sessionId=${encodeURIComponent(paymentSessionId)}&mode=${mode}`;

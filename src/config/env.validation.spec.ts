@@ -8,11 +8,8 @@ describe('validateEnv', () => {
     VALKEY_URL: 'rediss://localhost:6379',
     GEOAPIFY_API_KEY: 'test-geoapify-key',
     GEOAPIFY_BASE_URL: 'https://api.geoapify.com',
-    PHONEPE_CLIENT_ID: 'test-phonepe-client-id',
-    PHONEPE_CLIENT_SECRET: 'test-phonepe-client-secret',
-    PHONEPE_CLIENT_VERSION: '1',
-    PHONEPE_WEBHOOK_USERNAME: 'test-webhook-user',
-    PHONEPE_WEBHOOK_PASSWORD: 'test-webhook-password',
+    CASHFREE_APP_ID: 'test-cashfree-app-id',
+    CASHFREE_SECRET_KEY: 'test-cashfree-secret-key',
     PUBLIC_API_BASE_URL: 'https://api.example.com',
     PAYMENT_RESULT_REDIRECT_URL: 'https://app.example.com/payment/result',
   };
@@ -46,62 +43,45 @@ describe('validateEnv', () => {
     expect(() => validateEnv(rest)).toThrow(/VALKEY_URL is required/);
   });
 
-  // ── PhonePe configuration (active gateway) ────────────────────────
+  // ── Cashfree configuration (active gateway) ───────────────────────
 
-  it('throws when PHONEPE_CLIENT_ID is missing', () => {
-    const { PHONEPE_CLIENT_ID, ...rest } = base;
-    expect(() => validateEnv(rest)).toThrow(/PHONEPE_CLIENT_ID is required/);
+  it('throws when CASHFREE_APP_ID is missing', () => {
+    const { CASHFREE_APP_ID, ...rest } = base;
+    expect(() => validateEnv(rest)).toThrow(/CASHFREE_APP_ID is required/);
   });
 
-  it('throws when PHONEPE_CLIENT_SECRET is missing', () => {
-    const { PHONEPE_CLIENT_SECRET, ...rest } = base;
-    expect(() => validateEnv(rest)).toThrow(
-      /PHONEPE_CLIENT_SECRET is required/,
-    );
+  it('throws when CASHFREE_SECRET_KEY is missing', () => {
+    const { CASHFREE_SECRET_KEY, ...rest } = base;
+    expect(() => validateEnv(rest)).toThrow(/CASHFREE_SECRET_KEY is required/);
   });
 
-  it('throws when PHONEPE_CLIENT_VERSION is missing', () => {
-    const { PHONEPE_CLIENT_VERSION, ...rest } = base;
-    expect(() => validateEnv(rest)).toThrow(
-      /PHONEPE_CLIENT_VERSION is required/,
-    );
-  });
-
-  it('throws when the webhook credentials are missing', () => {
-    const { PHONEPE_WEBHOOK_PASSWORD, ...rest } = base;
-    expect(() => validateEnv(rest)).toThrow(
-      /PHONEPE_WEBHOOK_PASSWORD is required/,
-    );
-  });
-
-  it('accepts PHONEPE_ENV=PRODUCTION', () => {
+  it('accepts CASHFREE_ENV=PRODUCTION and CASHFREE_ENV=SANDBOX', () => {
     expect(() =>
-      validateEnv({ ...base, PHONEPE_ENV: 'PRODUCTION' }),
+      validateEnv({ ...base, CASHFREE_ENV: 'PRODUCTION' }),
+    ).not.toThrow();
+    expect(() =>
+      validateEnv({ ...base, CASHFREE_ENV: 'SANDBOX' }),
     ).not.toThrow();
   });
 
-  it('accepts an omitted PHONEPE_ENV, which defaults to production', () => {
-    expect(() => validateEnv({ ...base })).not.toThrow();
-  });
-
-  it('rejects an unrecognised PHONEPE_ENV rather than guessing', () => {
-    expect(() => validateEnv({ ...base, PHONEPE_ENV: 'prod' })).toThrow(
-      /PHONEPE_ENV must be one of/,
+  it('rejects an unrecognised CASHFREE_ENV rather than guessing', () => {
+    expect(() => validateEnv({ ...base, CASHFREE_ENV: 'prod' })).toThrow(
+      /CASHFREE_ENV must be one of/,
     );
   });
 
-  it('does not echo the PhonePe client secret in the error message', () => {
-    const { PHONEPE_CLIENT_ID, ...rest } = base;
+  it('does not echo the Cashfree secret key in the error message', () => {
+    const { CASHFREE_APP_ID, ...rest } = base;
     try {
       validateEnv({
         ...rest,
-        PHONEPE_CLIENT_SECRET: 'super-secret-phonepe-value',
+        CASHFREE_SECRET_KEY: 'super-secret-cashfree-value',
       });
       throw new Error('expected validateEnv to throw');
     } catch (error) {
       const message = (error as Error).message;
-      expect(message).toMatch(/PHONEPE_CLIENT_ID is required/);
-      expect(message).not.toContain('super-secret-phonepe-value');
+      expect(message).toMatch(/CASHFREE_APP_ID is required/);
+      expect(message).not.toContain('super-secret-cashfree-value');
     }
   });
 
@@ -133,13 +113,13 @@ describe('validateEnv', () => {
   });
 
   it('does not echo secret values in the error message', () => {
-    const { PHONEPE_CLIENT_SECRET, ...rest } = base;
+    const { CASHFREE_SECRET_KEY, ...rest } = base;
     try {
-      validateEnv({ ...rest, PHONEPE_CLIENT_SECRET: '' });
+      validateEnv({ ...rest, CASHFREE_SECRET_KEY: '' });
       throw new Error('expected validateEnv to throw');
     } catch (error) {
       const message = (error as Error).message;
-      expect(message).toMatch(/PHONEPE_CLIENT_SECRET is required/);
+      expect(message).toMatch(/CASHFREE_SECRET_KEY is required/);
     }
   });
 });
