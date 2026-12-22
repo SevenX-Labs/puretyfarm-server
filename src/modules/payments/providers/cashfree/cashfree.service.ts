@@ -351,7 +351,9 @@ export class CashfreeService implements IPaymentProvider {
       this.configService.get<string>('APP_PUBLIC_URL') ||
       CASHFREE_DEFAULT_RETURN_BASE_URL
     ).replace(/\/+$/, '');
-    return `${returnBase}/payment/cashfree?sessionId=${encodeURIComponent(paymentSessionId)}`;
+    const mode =
+      this.client.environment === 'PRODUCTION' ? 'production' : 'sandbox';
+    return `${returnBase}/payment/cashfree?sessionId=${encodeURIComponent(paymentSessionId)}&mode=${mode}`;
   }
 
   private normalizeIndianPhone(raw: string): string {

@@ -272,7 +272,7 @@ export class PaymentsService {
       checkout,
       message:
         dto.channel === PaymentChannel.SDK
-          ? 'Payment created. Pass the token to the PhonePe SDK to complete it.'
+          ? 'Payment created. Pass the token to the payment SDK to complete it.'
           : 'Payment created. Submit the checkout fields to the payment gateway to complete it.',
     };
   }
