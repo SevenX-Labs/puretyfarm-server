@@ -14,10 +14,11 @@
 export enum PaymentProviderType {
   PAYU = 'PAYU',
   PHONEPE = 'PHONEPE',
+  CASHFREE = 'CASHFREE',
 }
 
 /** The gateway new payments are created against. */
-export const ACTIVE_PAYMENT_PROVIDER = PaymentProviderType.PHONEPE;
+export const ACTIVE_PAYMENT_PROVIDER = PaymentProviderType.CASHFREE;
 
 export enum PaymentPurpose {
   ORDER = 'ORDER',

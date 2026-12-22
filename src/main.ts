@@ -16,7 +16,7 @@ const LOOPBACK_ORIGIN =
   /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   // Opt-in per-request timing (Server-Timing header + one log line). Off by
   // default; see request-timing.middleware.ts.
