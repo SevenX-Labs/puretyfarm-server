@@ -1,9 +1,24 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ProfileStorageService } from '../profile/storage/profile-storage.service';
 import { SIGNED_URL_EXPIRY_SECONDS } from '../profile/profile.service';
+import { AddressService } from '../address/address.service';
+import { WalletService } from '../wallet/wallet.service';
+import { PlansService } from '../plans/plans.service';
+import { PlanPaymentMethod } from '../plans/dto/customer/confirm-plan.dto';
+import { DeliveryFrequency, QuantityMode } from '../plans/plans.constants';
+import { VipPlansService } from '../vip-plans/vip-plans.service';
+import { normalizeMobile } from '../../common/utils/phone.util';
 import { QueryCustomersDto } from './dto/query-customers.dto';
-import { MembershipType, Prisma, Role } from '@prisma/client';
+import { AdminOnboardCustomerDto } from './dto/admin-onboard-customer.dto';
+import { Gender, MembershipType, Prisma, Role } from '@prisma/client';
 
 export interface CustomerProfileSummary {
   id: string;
@@ -103,6 +118,10 @@ export class CustomersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: ProfileStorageService,
+    @Optional() private readonly addressService?: AddressService,
+    @Optional() private readonly walletService?: WalletService,
+    @Optional() private readonly plansService?: PlansService,
+    @Optional() private readonly vipPlansService?: VipPlansService,
   ) {}
 
   /**
@@ -381,6 +400,242 @@ export class CustomersService {
     }
 
     return { updatedCount: validIds.length, failedIds };
+  }
+
+  /**
+   * Full admin-side customer onboarding: creates User + CustomerProfile,
+   * optional CustomerAddress, optional initial Wallet credit, optional
+   * Subscription Plan (BUY_ONCE / SEVEN_DAY_TRIAL / MONTHLY / VIP), and
+   * optional auto-approval to generate all deliveries immediately.
+   */
+  async adminOnboardCustomer(adminId: string, dto: AdminOnboardCustomerDto) {
+    const normalizedMobile = normalizeMobile(dto.mobile);
+    const normalizedWhatsapp = dto.whatsappNumber
+      ? normalizeMobile(dto.whatsappNumber)
+      : normalizedMobile;
+    const cleanEmail = dto.email?.trim().toLowerCase() || null;
+
+    const existingMobile = await this.prisma.user.findUnique({
+      where: { mobile: normalizedMobile },
+      select: { id: true },
+    });
+    if (existingMobile) {
+      throw new ConflictException(
+        `A customer with mobile ${normalizedMobile} already exists.`,
+      );
+    }
+
+    if (cleanEmail) {
+      const existingEmail = await this.prisma.user.findUnique({
+        where: { email: cleanEmail },
+        select: { id: true },
+      });
+      if (existingEmail) {
+        throw new ConflictException(
+          `A customer with email ${cleanEmail} already exists.`,
+        );
+      }
+    }
+
+    const dob = dto.dateOfBirth
+      ? new Date(`${dto.dateOfBirth}T00:00:00.000Z`)
+      : new Date('2000-01-01T00:00:00.000Z');
+    const membershipType =
+      dto.plan?.planType === 'VIP'
+        ? MembershipType.VIP
+        : (dto.membershipType ?? MembershipType.NORMAL);
+
+    // 1. Create User + CustomerProfile atomically
+    const user = await this.prisma.user.create({
+      data: {
+        mobile: normalizedMobile,
+        email: cleanEmail,
+        emailVerified: Boolean(cleanEmail),
+        role: Role.CUSTOMER,
+        customerProfile: {
+          create: {
+            firstName: dto.firstName.trim(),
+            lastName: dto.lastName.trim(),
+            gender: dto.gender ?? Gender.OTHER,
+            dateOfBirth: dob,
+            whatsappNumber: normalizedWhatsapp,
+            membershipType,
+          },
+        },
+      },
+      include: { customerProfile: true },
+    });
+
+    const warnings: string[] = [];
+
+    // 2. Optional Delivery Address
+    let address: unknown = null;
+    if (dto.address && this.addressService) {
+      try {
+        address = await this.addressService.createAddress(user.id, {
+          fullName: `${dto.firstName.trim()} ${dto.lastName.trim()}`.trim(),
+          mobile: normalizedMobile,
+          houseNumber: dto.address.houseNumber.trim(),
+          buildingName: dto.address.buildingName?.trim() || undefined,
+          streetName: dto.address.streetName?.trim() || undefined,
+          landmark: dto.address.landmark?.trim() || undefined,
+          stateId: dto.address.stateId,
+          cityId: dto.address.cityId,
+          areaId: dto.address.areaId,
+          pincode: dto.address.pincode?.trim() || undefined,
+        });
+      } catch (err) {
+        warnings.push(
+          `Address could not be saved: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // 3. Optional Initial Wallet Credit
+    let walletCredit: unknown = null;
+    if (
+      dto.initialWalletCreditPaise &&
+      dto.initialWalletCreditPaise > 0 &&
+      this.walletService
+    ) {
+      try {
+        walletCredit = await this.walletService.adminManualCredit(
+          user.id,
+          adminId,
+          {
+            amountPaise: dto.initialWalletCreditPaise,
+            remark:
+              dto.walletRemark?.trim() ||
+              'Opening wallet balance (admin onboarding)',
+          },
+          `admin-onboard-${user.id}`,
+        );
+      } catch (err) {
+        warnings.push(
+          `Wallet credit failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // 4. Optional Plan Assignment + Auto-Approval
+    let subscription: {
+      selectionId: string;
+      status: string;
+      planType: string;
+      approved?: boolean;
+      startDate?: string;
+      endDate?: string;
+    } | null = null;
+    let vipEnrollment: unknown = null;
+
+    if (dto.plan && this.plansService) {
+      const p = dto.plan;
+      try {
+        if (p.planType === 'VIP') {
+          if (!p.vipPlanId || !this.vipPlansService) {
+            throw new BadRequestException(
+              'vipPlanId is required when assigning a VIP plan',
+            );
+          }
+          const enrolled = await this.vipPlansService.enrollInVipPlan(
+            user.id,
+            p.vipPlanId,
+            {
+              frequency: p.frequency ?? DeliveryFrequency.DAILY,
+              quantityMode: p.quantityMode ?? QuantityMode.FIXED,
+              quantity: p.quantity ?? 1,
+              quantityA: p.quantityA,
+              quantityB: p.quantityB,
+              paymentMethod: p.paymentMethod,
+            },
+          );
+          vipEnrollment = enrolled.enrollment;
+          subscription = {
+            selectionId: enrolled.planSelection.selectionId,
+            status: enrolled.planSelection.status,
+            planType: 'VIP',
+          };
+          if (p.creditVipCashback && enrolled.enrollment?.id) {
+            await this.vipPlansService.creditCashbackAndActivate(
+              enrolled.enrollment.id,
+              adminId,
+              { note: p.approvalNote || 'VIP cashback on admin onboarding' },
+            );
+          }
+        } else {
+          let quoteId: string;
+          if (p.planType === 'BUY_ONCE') {
+            const q = await this.plansService.createBuyOnceQuote(user.id, {
+              quantityLitres: p.quantity ?? 1,
+            });
+            quoteId = q.quoteId;
+          } else if (p.planType === 'SEVEN_DAY_TRIAL') {
+            const q = await this.plansService.createTrialQuote(user.id, {
+              quantityLitres: p.quantity ?? 1,
+            });
+            quoteId = q.quoteId;
+          } else {
+            const q = await this.plansService.createMonthlyQuote(user.id, {
+              frequency: p.frequency ?? DeliveryFrequency.DAILY,
+              quantityMode: p.quantityMode ?? QuantityMode.FIXED,
+              quantity: p.quantity ?? 1,
+              quantityA: p.quantityA,
+              quantityB: p.quantityB,
+            });
+            quoteId = q.quoteId;
+          }
+
+          const confirmed = await this.plansService.confirmPlan(user.id, {
+            quoteId,
+            paymentMethod: p.paymentMethod as PlanPaymentMethod,
+          });
+          subscription = {
+            selectionId: confirmed.selectionId,
+            status: confirmed.status,
+            planType: p.planType,
+          };
+        }
+
+        if (subscription && p.autoApprove && p.firstDeliveryDate) {
+          const approved = await this.plansService.adminApproveSubscription(
+            adminId,
+            subscription.selectionId,
+            {
+              firstDeliveryDate: p.firstDeliveryDate,
+              note: p.approvalNote?.trim() || 'Auto-approved during admin onboarding',
+            },
+          );
+          subscription.approved = true;
+          subscription.status = 'CONFIRMED';
+          subscription.startDate = approved.startDate;
+          subscription.endDate = approved.endDate;
+        }
+      } catch (err) {
+        warnings.push(
+          `Plan assignment failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return {
+      success: true,
+      customer: {
+        id: user.id,
+        mobile: user.mobile,
+        email: user.email,
+        name: `${dto.firstName.trim()} ${dto.lastName.trim()}`.trim(),
+        membershipType,
+      },
+      address,
+      walletCredit,
+      subscription,
+      vipEnrollment,
+      warnings,
+      message:
+        warnings.length > 0
+          ? `Customer created with warnings: ${warnings.join(' | ')}`
+          : 'Customer onboarded successfully! They can now log in via OTP and go straight to their account.',
+    };
   }
 
   private async resolveProfileImageUrl(
