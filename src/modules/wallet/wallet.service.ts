@@ -64,17 +64,26 @@ export class WalletService {
     referenceId: string,
     creditRequestId?: string,
     description?: string,
+    allowNegative = false,
   ): Promise<{ balanceAfterPaise: number; transactionId: string }> {
     const sign = type === WalletTransactionType.CREDIT ? 1 : -1;
 
-    const result: { balance_paise: number }[] = await tx.$queryRaw`
-      UPDATE "wallets"
-      SET "balancePaise" = "balancePaise" + ${sign * amountPaise},
-          "updatedAt" = NOW()
-      WHERE "id" = ${walletId}
-        AND "balancePaise" + ${sign * amountPaise} >= 0
-      RETURNING "balancePaise" AS balance_paise
-    `;
+    const result: { balance_paise: number }[] = allowNegative
+      ? await tx.$queryRaw`
+          UPDATE "wallets"
+          SET "balancePaise" = "balancePaise" + ${sign * amountPaise},
+              "updatedAt" = NOW()
+          WHERE "id" = ${walletId}
+          RETURNING "balancePaise" AS balance_paise
+        `
+      : await tx.$queryRaw`
+          UPDATE "wallets"
+          SET "balancePaise" = "balancePaise" + ${sign * amountPaise},
+              "updatedAt" = NOW()
+          WHERE "id" = ${walletId}
+            AND "balancePaise" + ${sign * amountPaise} >= 0
+          RETURNING "balancePaise" AS balance_paise
+        `;
 
     if (result.length === 0) {
       throw new BadRequestException({
@@ -957,6 +966,7 @@ export class WalletService {
     referenceType: WalletTransactionReferenceType,
     referenceId: string,
     description?: string,
+    allowNegative = false,
   ) {
     if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
       throw new BadRequestException({
@@ -982,6 +992,7 @@ export class WalletService {
       referenceId,
       undefined,
       description,
+      allowNegative,
     );
 
     return {
@@ -1546,6 +1557,7 @@ export class WalletService {
         WalletTransactionReferenceType.ADMIN_ADJUSTMENT,
         referenceId,
         description,
+        true,
       );
 
       return {
