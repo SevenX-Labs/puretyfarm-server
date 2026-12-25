@@ -15,7 +15,6 @@ import {
   WalletTransactionType,
   WalletTransactionReferenceType,
   WALLET_CREDIT_MIN_PAISE_DEFAULT,
-  WALLET_CREDIT_MAX_PAISE_DEFAULT,
   WALLET_MAX_BALANCE_PAISE,
 } from './wallet.constants';
 import { CreateCreditRequestDto } from './dto/customer/create-credit-request.dto';
@@ -29,7 +28,6 @@ import { AdminManualWalletAdjustmentDto } from './dto/admin/manual-wallet-adjust
 export class WalletService {
   private readonly logger = new Logger(WalletService.name);
   private readonly minCreditPaise: number;
-  private readonly maxCreditPaise: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -39,11 +37,6 @@ export class WalletService {
     this.minCreditPaise = parseInt(
       this.config.get<string>('WALLET_CREDIT_MIN_PAISE') ||
         String(WALLET_CREDIT_MIN_PAISE_DEFAULT),
-      10,
-    );
-    this.maxCreditPaise = parseInt(
-      this.config.get<string>('WALLET_CREDIT_MAX_PAISE') ||
-        String(WALLET_CREDIT_MAX_PAISE_DEFAULT),
       10,
     );
     // Auto-credit is per-wallet (`Wallet.autoCreditEnabled`); there is no
@@ -177,15 +170,7 @@ export class WalletService {
   ) {
     const amountPaise = dto.amount;
 
-    if (
-      amountPaise < this.minCreditPaise ||
-      amountPaise > this.maxCreditPaise
-    ) {
-      throw new BadRequestException({
-        error: 'INVALID_CREDIT_AMOUNT',
-        message: `Amount must be between ${this.minCreditPaise} and ${this.maxCreditPaise} paise`,
-      });
-    }
+    this.validateCreditAmount(amountPaise);
 
     const requestHash = this.computeRequestHash(amountPaise);
 
@@ -213,6 +198,8 @@ export class WalletService {
         }
         return this.formatCreditRequestResponse(existing, true);
       }
+
+      this.assertWithinBalanceCeiling(wallet.balancePaise, amountPaise);
 
       const requiresApproval = await this.requiresApproval(wallet.id, tx);
 
@@ -1067,8 +1054,8 @@ export class WalletService {
   // ══════════════════════════════════════════════════════════════════
 
   /**
-   * Validates a top-up amount against the wallet's configured bounds. Exposed
-   * so the Payment module enforces the same limits without duplicating them.
+   * Validates a top-up amount against the configured minimum. There is no
+   * per-top-up maximum. Exposed so the Payment module applies the same rule.
    */
   validateCreditAmount(amountPaise: number): void {
     if (!Number.isInteger(amountPaise)) {
@@ -1077,13 +1064,27 @@ export class WalletService {
         message: 'Amount must be an integer number of paise',
       });
     }
-    if (
-      amountPaise < this.minCreditPaise ||
-      amountPaise > this.maxCreditPaise
-    ) {
+    if (amountPaise < this.minCreditPaise) {
       throw new BadRequestException({
         error: 'INVALID_CREDIT_AMOUNT',
-        message: `Amount must be between ${this.minCreditPaise} and ${this.maxCreditPaise} paise`,
+        message: `Minimum top-up amount is ₹${this.minCreditPaise / 100}`,
+      });
+    }
+  }
+
+  /**
+   * Rejects a top-up that could never be credited because it would push the
+   * balance past WALLET_MAX_BALANCE_PAISE. Checked before any money is
+   * collected; `applyBalanceChange` still enforces the ceiling at settlement.
+   */
+  private assertWithinBalanceCeiling(
+    balancePaise: number,
+    amountPaise: number,
+  ): void {
+    if (balancePaise + amountPaise > WALLET_MAX_BALANCE_PAISE) {
+      throw new BadRequestException({
+        error: 'INVALID_CREDIT_AMOUNT',
+        message: `This top-up would take your wallet above the maximum balance of ₹${(WALLET_MAX_BALANCE_PAISE / 100).toLocaleString('en-IN')}`,
       });
     }
   }
@@ -1139,6 +1140,8 @@ export class WalletService {
       }
       return { request: existing, walletId: wallet.id, replayed: true };
     }
+
+    this.assertWithinBalanceCeiling(wallet.balancePaise, params.amountPaise);
 
     const pendingExists = await tx.walletCreditRequest.findFirst({
       where: { walletId: wallet.id, status: WalletCreditRequestStatus.PENDING },

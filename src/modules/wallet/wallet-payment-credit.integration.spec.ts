@@ -190,7 +190,6 @@ describe('WalletService — payment-backed credits', () => {
       get: (key: string) =>
         ({
           WALLET_CREDIT_MIN_PAISE: '100',
-          WALLET_CREDIT_MAX_PAISE: '1000000',
         })[key],
     } as any);
 
@@ -246,14 +245,20 @@ describe('WalletService — payment-backed credits', () => {
     it('rejects an amount below the configured minimum', async () => {
       const service = makeService();
       await expect(createRequest(service, 50)).rejects.toThrow(
-        /between 100 and 1000000/,
+        /Minimum top-up amount is ₹1/,
       );
     });
 
-    it('rejects an amount above the configured maximum', async () => {
+    it('accepts large top-ups (no per-top-up maximum)', async () => {
       const service = makeService();
-      await expect(createRequest(service, 2_000_000)).rejects.toThrow(
-        /between 100 and 1000000/,
+      const { request } = await createRequest(service, 200_000_000);
+      expect(request.amountPaise).toBe(200_000_000);
+    });
+
+    it('rejects upfront a top-up that would exceed the balance ceiling', async () => {
+      const service = makeService();
+      await expect(createRequest(service, 1_000_000_001)).rejects.toThrow(
+        /maximum balance/,
       );
     });
 

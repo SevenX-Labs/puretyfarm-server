@@ -17,7 +17,6 @@ describe('Publish-After-Commit Invariants', () => {
     mockConfig = {
       get: jest.fn().mockImplementation((key: string) => {
         if (key === 'WALLET_CREDIT_MIN_PAISE') return '100';
-        if (key === 'WALLET_CREDIT_MAX_PAISE') return '500000';
         return undefined;
       }),
     };

@@ -209,7 +209,6 @@ describe('Wallet auto-credit — customer-specific isolation', () => {
       get: (key: string) =>
         ({
           WALLET_CREDIT_MIN_PAISE: '100',
-          WALLET_CREDIT_MAX_PAISE: '1000000',
         })[key],
     } as any);
 

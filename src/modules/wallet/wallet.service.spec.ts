@@ -5,7 +5,6 @@ jest.mock('@nestjs/config', () => ({
         // WALLET_AUTO_CREDIT_ENABLED is intentionally absent — auto-credit is
         // per-wallet (`Wallet.autoCreditEnabled`), not an env flag.
         WALLET_CREDIT_MIN_PAISE: '100',
-        WALLET_CREDIT_MAX_PAISE: '1000000',
       };
       return map[key];
     }),
@@ -197,10 +196,17 @@ describe('WalletService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('rejects amount above maximum', async () => {
+    it('rejects an amount that would exceed the wallet balance ceiling', async () => {
+      tx.walletCreditRequest.findUnique.mockResolvedValue(null);
+
       await expect(
-        service.createCreditRequest('u-1', { amount: 99999999 }, 'key-high'),
-      ).rejects.toThrow(BadRequestException);
+        service.createCreditRequest(
+          'u-1',
+          { amount: 1_000_000_001 },
+          'key-high',
+        ),
+      ).rejects.toThrow(/maximum balance/);
+      expect(tx.walletCreditRequest.create).not.toHaveBeenCalled();
     });
   });
 
@@ -226,7 +232,6 @@ describe('WalletService', () => {
                 const map: Record<string, string> = {
                   // No global auto-credit flag; the wallet row decides.
                   WALLET_CREDIT_MIN_PAISE: '100',
-                  WALLET_CREDIT_MAX_PAISE: '1000000',
                 };
                 return map[key];
               },

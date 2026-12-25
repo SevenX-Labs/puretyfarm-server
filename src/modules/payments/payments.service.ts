@@ -165,8 +165,8 @@ export class PaymentsService {
     dto: CreatePaymentDto,
     idempotencyKey: string,
   ) {
-    // Re-validate against the wallet's own configured bounds rather than
-    // duplicating limits here. The DTO only guarantees a positive integer.
+    // Re-validate against the wallet's own configured minimum rather than
+    // duplicating it here. The DTO only guarantees a positive integer.
     this.walletService.validateCreditAmount(dto.amount);
 
     const requestHash = this.computeRequestHash(dto);

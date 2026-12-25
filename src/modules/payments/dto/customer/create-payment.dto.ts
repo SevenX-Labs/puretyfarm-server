@@ -14,7 +14,7 @@ import { PaymentChannel, PaymentMethod } from '../../payments.constants';
  * such field a client sends is stripped before this object is constructed.
  */
 export class CreatePaymentDto {
-  /** Top-up amount in INTEGER PAISE (₹1 = 100). Bounds are re-checked against the wallet's configured limits in the service. */
+  /** Top-up amount in INTEGER PAISE (₹1 = 100). The minimum and the wallet balance ceiling are checked in the service; @Max only guards the INT4 column. */
   @IsInt({ message: 'amount must be an integer (paise)' })
   @Min(1, { message: 'amount must be greater than 0' })
   @Max(2_147_483_647, { message: 'amount exceeds maximum allowed' })
