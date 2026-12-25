@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PaymentExpiryJob } from './jobs/payment-expiry.job';
+import { SubscriptionCycleJob } from './jobs/subscription-cycle.job';
 import { PaymentsModule } from '../payments/payments.module';
+import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 
 /**
  * Application-wide cron scheduler.
@@ -17,7 +19,7 @@ import { PaymentsModule } from '../payments/payments.module';
  * implemented in this change.
  */
 @Module({
-  imports: [ScheduleModule.forRoot(), PaymentsModule],
-  providers: [PaymentExpiryJob],
+  imports: [ScheduleModule.forRoot(), PaymentsModule, SubscriptionsModule],
+  providers: [PaymentExpiryJob, SubscriptionCycleJob],
 })
 export class SchedulerModule {}

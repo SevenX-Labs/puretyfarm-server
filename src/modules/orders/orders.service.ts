@@ -917,6 +917,7 @@ export class OrdersService {
 
     if (
       result.outcome === 'ALREADY_DELIVERED' ||
+      result.outcome === 'APPROVAL_REQUIRED' ||
       result.outcome === 'NOT_ELIGIBLE'
     ) {
       throw new BadRequestException(

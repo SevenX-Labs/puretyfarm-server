@@ -56,6 +56,10 @@ import {
   generateOrderNumbers,
   generateInvoiceNumbers,
 } from '../orders/order-number.util';
+import {
+  computeWalletShortfall,
+  type WalletShortfall,
+} from './wallet-shortfall.util';
 
 // ─── Response interfaces ────────────────────────────────────────────
 
@@ -259,6 +263,10 @@ export interface CustomerSubscriptionSummary {
   /** Sum of delivery charges debited so far, and those still outstanding. */
   chargedPaise: number;
   outstandingPaise: number;
+  /** True when a new 30-day cycle follows this one automatically. */
+  autoRenew: boolean;
+  /** Reminder to recharge. Null when the wallet covers the next delivery. */
+  walletReminder: WalletShortfall | null;
 }
 
 // ─── Delivery calculation utility ───────────────────────────────────
@@ -425,6 +433,33 @@ export function quantityForOccurrence(
     return quantity ?? 0;
   }
   return occurrence % 2 === 1 ? (quantityA ?? 0) : (quantityB ?? 0);
+}
+
+/** Deliveries and litres in one 30-day cycle of a monthly plan. */
+export function monthlyCycleSize(
+  plan: {
+    frequency: string | null;
+    quantityMode: string | null;
+    quantity: number | null;
+    quantityA: number | null;
+    quantityB: number | null;
+  },
+  start: Date,
+): { deliveries: number; litres: number } {
+  const frequency = (plan.frequency ??
+    DeliveryFrequency.DAILY) as DeliveryFrequency;
+  const deliveries = calculateMonthlyDeliveryOccurrences(frequency, start);
+  return {
+    deliveries,
+    litres: calculateTotalLitres(
+      frequency,
+      (plan.quantityMode ?? QuantityMode.FIXED) as QuantityMode,
+      deliveries,
+      plan.quantity ?? undefined,
+      plan.quantityA ?? undefined,
+      plan.quantityB ?? undefined,
+    ),
+  };
 }
 
 /** Monthly delivery frequencies the admin has enabled, in enum order. */
@@ -1420,9 +1455,20 @@ export class PlansService implements OnModuleInit {
       }),
       this.prisma.order.findMany({
         where: { planSelectionId: selection.id },
-        select: { status: true, settlementStatus: true, totalPaise: true },
+        select: {
+          status: true,
+          settlementStatus: true,
+          totalPaise: true,
+          deliveryDate: true,
+          sellingPricePerLitrePaise: true,
+          deliveryFeePaise: true,
+        },
       }),
     ]);
+    const today = toIstDateOnly(new Date());
+    const recurring =
+      selection.planType === PlanType.MONTHLY &&
+      selection.billingModel === PlanBillingModel.PER_DELIVERY;
 
     const countOf = (status: string) =>
       deliveryGroups.find((g) => g.status === status)?._count._all ?? 0;
@@ -1487,6 +1533,17 @@ export class PlansService implements OnModuleInit {
       outstandingPaise: orders
         .filter((o) => o.settlementStatus === 'OUTSTANDING')
         .reduce((sum, o) => sum + o.totalPaise, 0),
+      autoRenew: recurring && selection.autoRenew,
+      walletReminder:
+        recurring && selection.status !== PlanSelectionStatus.PAUSED
+          ? computeWalletShortfall({
+              orders,
+              walletBalancePaise: funding.get(userId)!.walletBalancePaise,
+              creditApprovedUntil: selection.creditApprovedUntil,
+              cycle: monthlyCycleSize(selection, today),
+              today,
+            })
+          : null,
     };
   }
 
@@ -2958,6 +3015,11 @@ export class PlansService implements OnModuleInit {
         paidAmountPaise: s.paidAmountPaise,
         paidAt: s.paidAt,
         billingModel: s.billingModel,
+        autoRenew:
+          s.planType === PlanType.MONTHLY &&
+          s.billingModel === PlanBillingModel.PER_DELIVERY &&
+          s.autoRenew,
+        renewalCount: s.renewalCount,
         funding: fundingByUser.get(s.userId) ?? null,
         deliveredCount: (s.deliveries || []).filter(
           (d: any) => d.status === DeliveryStatus.DELIVERED,

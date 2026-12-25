@@ -45,6 +45,35 @@ export class WalletService {
   }
 
   // ══════════════════════════════════════════════════════════════════
+  //  AFTER A CREDIT
+  // ══════════════════════════════════════════════════════════════════
+
+  private creditedListener?: (userId: string) => Promise<unknown>;
+
+  /**
+   * Registers what runs after a wallet is credited (collecting unpaid delivery
+   * charges). A callback, because the subscriptions module depends on this one.
+   */
+  onCredited(listener: (userId: string) => Promise<unknown>): void {
+    this.creditedListener = listener;
+  }
+
+  /**
+   * Call only AFTER the crediting transaction has committed. Never throws: the
+   * credit stands regardless, and an hourly job retries the settlement.
+   */
+  async notifyCredited(userId: string): Promise<void> {
+    try {
+      await this.creditedListener?.(userId);
+    } catch (error) {
+      this.logger.error(
+        `Post-credit settlement failed userId=${userId} ` +
+          `reason=${error instanceof Error ? error.message : 'unknown'}`,
+      );
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════
   //  CORE INVARIANT: SINGLE BALANCE-CHANGING PATH
   // ══════════════════════════════════════════════════════════════════
 
@@ -267,6 +296,7 @@ export class WalletService {
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
       if (result && !(result as any).replayed && (result as any).status === 'COMPLETED') {
         this.realtimeService?.publishToCustomer(userId, ['wallet.updated']);
+        await this.notifyCredited(userId);
       }
     } catch {}
     return result;
@@ -466,6 +496,7 @@ export class WalletService {
         this.realtimeService?.publishToCustomer(req.wallet.userId, ['wallet.updated']);
       }
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
+      if (req?.wallet?.userId) await this.notifyCredited(req.wallet.userId);
     } catch {}
     return result;
   }
@@ -1484,6 +1515,7 @@ export class WalletService {
       this.realtimeService?.publishToCustomer(userId, ['wallet.updated']);
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
     } catch {}
+    await this.notifyCredited(userId);
     return result;
   }
 

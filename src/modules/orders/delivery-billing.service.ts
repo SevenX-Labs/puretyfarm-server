@@ -23,7 +23,11 @@ import {
   PaymentStatus,
 } from './orders.constants';
 import { generateInvoiceNumber } from './order-number.util';
-import { DeliveryStatus, PlanBillingModel } from '../plans/plans.constants';
+import {
+  DeliveryStatus,
+  PlanBillingModel,
+  PlanType,
+} from '../plans/plans.constants';
 import { resolveFirstDeliveryDate } from '../plans/plans.service';
 
 /** Statuses a delivery may be confirmed from. */
@@ -46,6 +50,8 @@ export type SettlementOutcome =
   | 'DELIVERED_PREPAID'
   /** Delivered, but the wallet could not cover the charge. Left outstanding. */
   | 'INSUFFICIENT_BALANCE'
+  /** The wallet is short and no admin approved credit; nothing was changed. */
+  | 'APPROVAL_REQUIRED'
   /** Already delivered and settled; nothing was changed. */
   | 'ALREADY_DELIVERED'
   /** Cancelled, failed, skipped or not yet due; nothing was changed. */
@@ -172,7 +178,13 @@ export class DeliveryBillingService {
         items: true,
         invoice: true,
         planDelivery: true,
-        planSelection: { select: { billingModel: true } },
+        planSelection: {
+          select: {
+            billingModel: true,
+            planType: true,
+            creditApprovedUntil: true,
+          },
+        },
       },
     });
     if (!order) throw new NotFoundException('Order not found');
@@ -241,6 +253,41 @@ export class DeliveryBillingService {
           outcome: 'NOT_ELIGIBLE',
           message: `This delivery is scheduled for ${scheduledDate} and cannot be marked delivered before that date.`,
         };
+      }
+    }
+
+    // A monthly delivery the wallet cannot pay for goes out only when an admin
+    // has approved credit days covering it. Same lock order as below: order,
+    // then wallet.
+    if (
+      !alreadyDelivered &&
+      chargeable &&
+      order.planSelection?.planType === PlanType.MONTHLY
+    ) {
+      const requiredPaise = this.assertConsistentTotal(order);
+      const approvedUntil = order.planSelection.creditApprovedUntil;
+      const creditApproved =
+        !!approvedUntil &&
+        !!order.deliveryDate &&
+        new Date(order.deliveryDate).getTime() <=
+          new Date(approvedUntil).getTime();
+      if (requiredPaise > 0 && !creditApproved) {
+        const rows = await tx.$queryRaw<
+          Array<{ balancePaise: number }>
+        >`SELECT "balancePaise" FROM "wallets" WHERE "userId" = ${order.userId} FOR UPDATE`;
+        const balance = rows[0]?.balancePaise ?? 0;
+        if (balance < requiredPaise) {
+          return {
+            ...base,
+            requiredPaise,
+            availableBalancePaise: balance,
+            shortfallPaise: requiredPaise - balance,
+            outcome: 'APPROVAL_REQUIRED',
+            message:
+              `The wallet has ₹${balance / 100} but this delivery costs ₹${requiredPaise / 100}. ` +
+              `Approve 2–3 days on the Plans page, or add funds, then mark it delivered.`,
+          };
+        }
       }
     }
 

@@ -894,6 +894,9 @@ export class PaymentsService {
         }
         this.realtimeService?.publishToAdmins(['admin.payments.updated', 'admin.wallets.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
       }
+      if (result.walletCredited) {
+        await this.walletService.notifyCredited(payment.userId);
+      }
     } catch {}
 
     // Auto-confirm plan subscription if this payment was funding a plan quote
@@ -2537,6 +2540,9 @@ export class PaymentsService {
           }
         }
         this.realtimeService?.publishToAdmins(['admin.payments.updated', 'admin.wallets.updated', 'admin.plans.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
+        if (coll?.walletCreditRequestId || coll?.planSelectionId) {
+          await this.walletService.notifyCredited(coll.userId);
+        }
       } catch {}
       return result;
     } catch (error) {

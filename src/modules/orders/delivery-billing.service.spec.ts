@@ -68,6 +68,13 @@ function makeOrder(overrides: Record<string, any> = {}) {
   };
 }
 
+/** A monthly plan whose deliveries an admin approved despite a short wallet. */
+const approvedCredit = {
+  billingModel: 'PER_DELIVERY',
+  planType: 'MONTHLY',
+  creditApprovedUntil: dateOnly(1),
+};
+
 /** Builds the service over a tiny in-memory world. */
 function setup(order: any, balancePaise: number | null) {
   const world = {
@@ -251,7 +258,10 @@ describe('DeliveryBillingService.settleDelivery', () => {
   });
 
   it('records the delivery but leaves the charge outstanding when the wallet is short', async () => {
-    const { service, world, wallet } = setup(makeOrder(), 5000);
+    const { service, world, wallet } = setup(
+      makeOrder({ planSelection: approvedCredit }),
+      5000,
+    );
 
     const result = await service.settleDelivery('order-1', ADMIN);
 
@@ -274,8 +284,45 @@ describe('DeliveryBillingService.settleDelivery', () => {
     expect(world.invoices).toHaveLength(0);
   });
 
+  it.each([
+    ['no approval', null],
+    ['an approval that has run out', dateOnly(-1)],
+  ])(
+    'holds a monthly delivery when the wallet is short and there is %s',
+    async (_label, creditApprovedUntil) => {
+      const { service, world } = setup(
+        makeOrder({ planSelection: { ...approvedCredit, creditApprovedUntil } }),
+        5000,
+      );
+      const result = await service.settleDelivery('order-1', ADMIN);
+      expect(result.outcome).toBe('APPROVAL_REQUIRED');
+      expect(result.shortfallPaise).toBe(2500);
+      expect(world.order.status).toBe('CONFIRMED');
+      expect(world.order.settlementStatus).toBe('PENDING');
+      expect(world.wallet!.balancePaise).toBe(5000);
+    },
+  );
+
+  it('does not require approval for a trial', async () => {
+    const { service } = setup(
+      makeOrder({
+        planSelection: {
+          billingModel: 'PER_DELIVERY',
+          planType: 'SEVEN_DAY_TRIAL',
+          creditApprovedUntil: null,
+        },
+      }),
+      0,
+    );
+    const result = await service.settleDelivery('order-1', ADMIN);
+    expect(result.outcome).toBe('INSUFFICIENT_BALANCE');
+  });
+
   it('treats a customer with no wallet as a zero balance', async () => {
-    const { service, world } = setup(makeOrder(), null);
+    const { service, world } = setup(
+      makeOrder({ planSelection: approvedCredit }),
+      null,
+    );
     const result = await service.settleDelivery('order-1', ADMIN);
     expect(result.outcome).toBe('INSUFFICIENT_BALANCE');
     expect(result.availableBalancePaise).toBe(0);
@@ -284,7 +331,10 @@ describe('DeliveryBillingService.settleDelivery', () => {
   });
 
   it('settles an outstanding charge once funds arrive, keeping the original delivery time', async () => {
-    const { service, world } = setup(makeOrder(), 0);
+    const { service, world } = setup(
+      makeOrder({ planSelection: approvedCredit }),
+      0,
+    );
     const deliveredAt = new Date('2026-10-12T05:00:00.000Z');
     await service.settleDelivery('order-1', ADMIN, deliveredAt);
     expect(world.order.settlementStatus).toBe('OUTSTANDING');

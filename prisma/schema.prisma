@@ -394,6 +394,19 @@ model PlanSelection {
   /// The amount paid in INTEGER PAISE. Null for legacy records.
   paidAmountPaise Int?
 
+  // ── Recurrence (MONTHLY, PER_DELIVERY only) ──────────────────────
+  /// While true, a further 30-day cycle is generated before `endDate`.
+  autoRenew      Boolean   @default(true)
+  /// Cycles generated after the first.
+  renewalCount   Int       @default(0)
+  lastRenewedAt  DateTime?
+
+  // ── Delivery on credit ───────────────────────────────────────────
+  /// Last delivery date an admin approved although the wallet was short.
+  creditApprovedUntil     DateTime? @db.Date
+  creditApprovedAt        DateTime?
+  creditApprovedByAdminId String?
+
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
 
@@ -409,6 +422,7 @@ model PlanSelection {
   @@index([planType])
   @@index([userId, planType])
   @@index([userId, status])
+  @@index([autoRenew, status, endDate])
   @@map("plan_selections")
 }
 
