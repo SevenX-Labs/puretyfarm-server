@@ -59,6 +59,7 @@ describe('AuthService', () => {
   };
 
   const mockPrismaService = {
+    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
     session: {
       create: jest.fn(),
       update: jest.fn(),
@@ -811,6 +812,47 @@ describe('AuthService', () => {
       const updateCall = mockPrismaService.admin.update.mock.calls[0][0];
       expect(updateCall.data.passwordHash).toMatch(/^\$argon2/);
       expect(updateCall.data.passwordHash).not.toBe('new-secure-password-456');
+
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.session.updateMany).toHaveBeenCalledWith({
+        where: {
+          adminId: 'admin-uuid-1',
+          revokedAt: null,
+        },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('should revoke all other active admin sessions while keeping the current session', async () => {
+      const currentHash = await hashValue('old-password-123');
+      mockPrismaService.admin.findUnique.mockResolvedValue({
+        id: 'admin-uuid-1',
+        email: 'admin@puretyfarm.in',
+        passwordHash: currentHash,
+        isActive: true,
+      });
+      mockPrismaService.admin.update.mockResolvedValue({ id: 'admin-uuid-1' });
+      mockPrismaService.session.updateMany.mockResolvedValue({ count: 3 });
+
+      const result = await service.adminChangePassword(
+        'admin-uuid-1',
+        {
+          currentPassword: 'old-password-123',
+          newPassword: 'new-secure-password-456',
+        },
+        'session-current',
+      );
+
+      expect(result.success).toBe(true);
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.session.updateMany).toHaveBeenCalledWith({
+        where: {
+          adminId: 'admin-uuid-1',
+          revokedAt: null,
+          id: { not: 'session-current' },
+        },
+        data: { revokedAt: expect.any(Date) },
+      });
     });
 
     it('should throw BadRequestException if current password is wrong', async () => {
@@ -824,11 +866,16 @@ describe('AuthService', () => {
       });
 
       await expect(
-        service.adminChangePassword('admin-uuid-1', {
-          currentPassword: 'wrong-current-password',
-          newPassword: 'new-password-123',
-        }),
+        service.adminChangePassword(
+          'admin-uuid-1',
+          {
+            currentPassword: 'wrong-current-password',
+            newPassword: 'new-password-123',
+          },
+          'session-current',
+        ),
       ).rejects.toThrow(BadRequestException);
+      expect(mockPrismaService.session.updateMany).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundException if admin does not exist', async () => {

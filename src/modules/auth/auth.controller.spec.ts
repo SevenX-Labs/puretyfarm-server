@@ -211,7 +211,7 @@ describe('AuthController', () => {
     );
   });
 
-  it('should call adminChangePassword with user.sub from JWT', async () => {
+  it('should call adminChangePassword with user.sub and user.sessionId from JWT', async () => {
     const dto: AdminChangePasswordDto = {
       currentPassword: 'old-password',
       newPassword: 'new-password-123',
@@ -221,6 +221,7 @@ describe('AuthController', () => {
     expect(mockAuthService.adminChangePassword).toHaveBeenCalledWith(
       'admin-1',
       dto,
+      'session-admin-1',
     );
   });
 

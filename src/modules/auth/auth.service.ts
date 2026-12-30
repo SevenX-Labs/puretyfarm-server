@@ -987,7 +987,11 @@ export class AuthService {
     };
   }
 
-  async adminChangePassword(adminId: string, dto: AdminChangePasswordDto) {
+  async adminChangePassword(
+    adminId: string,
+    dto: AdminChangePasswordDto,
+    currentSessionId?: string,
+  ) {
     const admin = await this.prisma.admin.findUnique({
       where: { id: adminId },
     });
@@ -1006,10 +1010,22 @@ export class AuthService {
     }
 
     const newPasswordHash = await hashValue(dto.newPassword);
-    await this.prisma.admin.update({
-      where: { id: admin.id },
-      data: { passwordHash: newPasswordHash },
-    });
+    const revokedAt = new Date();
+
+    await this.prisma.$transaction([
+      this.prisma.admin.update({
+        where: { id: admin.id },
+        data: { passwordHash: newPasswordHash },
+      }),
+      this.prisma.session.updateMany({
+        where: {
+          adminId: admin.id,
+          revokedAt: null,
+          ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+        },
+        data: { revokedAt },
+      }),
+    ]);
 
     return {
       success: true,

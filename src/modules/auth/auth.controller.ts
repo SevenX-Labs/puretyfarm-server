@@ -170,7 +170,11 @@ export class AuthController {
     @CurrentUser() user: JwtPayload,
     @Body() dto: AdminChangePasswordDto,
   ) {
-    return this.authService.adminChangePassword(user.sub, dto);
+    return this.authService.adminChangePassword(
+      user.sub,
+      dto,
+      user.sessionId,
+    );
   }
 
   @Get('admin/get-me')
