@@ -22,6 +22,7 @@ import { WalletService } from '../wallet/wallet.service';
 import { WalletTransactionReferenceType } from '../wallet/wallet.constants';
 import { PaymentsService } from '../payments/payments.service';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { ValkeyService } from '../../valkey/valkey.service';
 import {
   generateInvoiceNumber,
   generateOrderNumber,
@@ -44,6 +45,9 @@ import {
   validateProductImageFile,
 } from './utils/product-image.util';
 
+const GUEST_PRODUCTS_CACHE_KEY = 'cache:products:guest:list';
+const GUEST_PRODUCTS_CACHE_TTL_SECONDS = 60;
+
 @Injectable()
 export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
@@ -56,6 +60,7 @@ export class ProductsService {
     @Inject(forwardRef(() => PaymentsService))
     private readonly paymentsService: PaymentsService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly valkey?: ValkeyService,
   ) {}
 
   // ══════════════════════════════════════════════════════════════════
@@ -164,6 +169,7 @@ export class ProductsService {
 
   private publishCatalogUpdated() {
     try {
+      this.valkey?.delete(GUEST_PRODUCTS_CACHE_KEY).catch(() => {});
       this.realtimeService?.publishToAdmins([
         'admin.products.updated',
         'admin.dashboard.updated',
@@ -666,6 +672,16 @@ export class ProductsService {
   }
 
   async listCustomerProducts(userId?: string, search?: string) {
+    // Cache ONLY the unauthenticated, non-search guest product listing.
+    // Never cache authenticated or VIP responses in a shared key.
+    const isGuestCatalog = !userId && !search?.trim();
+    if (isGuestCatalog && this.valkey) {
+      try {
+        const cached = await this.valkey.get(GUEST_PRODUCTS_CACHE_KEY);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+
     const [isVip, products] = await Promise.all([
       this.isUserVip(userId),
       this.prisma.product.findMany({
@@ -724,10 +740,20 @@ export class ProductsService {
       }),
     );
 
-    return {
+    const response = {
       isVip,
       products: items,
     };
+    if (isGuestCatalog && this.valkey) {
+      try {
+        await this.valkey.set(
+          GUEST_PRODUCTS_CACHE_KEY,
+          JSON.stringify(response),
+          GUEST_PRODUCTS_CACHE_TTL_SECONDS,
+        );
+      } catch {}
+    }
+    return response;
   }
 
   async getCustomerProductDetail(slugOrId: string, userId?: string) {

@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
+import { ValkeyModule } from '../../valkey/valkey.module';
 import { AuthModule } from '../auth/auth.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { PaymentsModule } from '../payments/payments.module';
@@ -12,6 +13,7 @@ import { OptionalJwtAuthGuard } from '../../common/guards/optional-jwt-auth.guar
 @Module({
   imports: [
     PrismaModule,
+    ValkeyModule,
     AuthModule,
     forwardRef(() => WalletModule),
     forwardRef(() => PaymentsModule),

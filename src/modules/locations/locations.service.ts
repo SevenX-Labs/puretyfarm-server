@@ -134,6 +134,12 @@ export const DETECT_RATE_WINDOW_SECONDS = 60;
 // Reverse-geocode results for a rounded coordinate are stable, so cache them
 // for a day. Nothing sensitive and no provider secret is stored.
 export const REVERSE_GEOCODE_CACHE_TTL_SECONDS = 24 * 60 * 60;
+// Public location catalog cache (shared, non-customer-specific). Short TTL and
+// invalidated on every admin state/city/area mutation.
+export const LOCATION_CATALOG_CACHE_TTL_SECONDS = 300;
+const CACHE_KEY_STATES = 'cache:loc:states';
+const cacheKeyCities = (stateId: string) => `cache:loc:cities:${stateId}`;
+const cacheKeyAreas = (cityId: string) => `cache:loc:areas:${cityId}`;
 
 // Atomic fixed-window counter: INCR the key and, on first creation, arm its
 // TTL. Running this as one script keeps the limit correct across backend
@@ -373,13 +379,33 @@ export class LocationsService {
     }
   }
 
+  private async invalidateCatalogKey(key: string): Promise<void> {
+    try {
+      await this.valkey.delete(key);
+    } catch {
+      // Cache invalidation is best-effort; short TTL bounds staleness.
+    }
+  }
+
   /** Lists active states, alphabetically. */
   async getStates(): Promise<StateResponse[]> {
+    try {
+      const cached = await this.valkey.get(CACHE_KEY_STATES);
+      if (cached) return JSON.parse(cached) as StateResponse[];
+    } catch {}
+
     const states = await this.prisma.state.findMany({
       where: { isActive: true },
       orderBy: { name: 'asc' },
       select: { id: true, name: true },
     });
+    try {
+      await this.valkey.set(
+        CACHE_KEY_STATES,
+        JSON.stringify(states),
+        LOCATION_CATALOG_CACHE_TTL_SECONDS,
+      );
+    } catch {}
     return states;
   }
 
@@ -388,6 +414,12 @@ export class LocationsService {
    * or is inactive, so a city can never be read under an invalid state.
    */
   async getCities(stateId: string): Promise<CityResponse[]> {
+    const key = cacheKeyCities(stateId);
+    try {
+      const cached = await this.valkey.get(key);
+      if (cached) return JSON.parse(cached) as CityResponse[];
+    } catch {}
+
     const state = await this.prisma.state.findFirst({
       where: { id: stateId, isActive: true },
       select: { id: true },
@@ -396,11 +428,19 @@ export class LocationsService {
       throw new NotFoundException('State not found');
     }
 
-    return this.prisma.city.findMany({
+    const cities = await this.prisma.city.findMany({
       where: { stateId, isActive: true },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, stateId: true },
     });
+    try {
+      await this.valkey.set(
+        key,
+        JSON.stringify(cities),
+        LOCATION_CATALOG_CACHE_TTL_SECONDS,
+      );
+    } catch {}
+    return cities;
   }
 
   /**
@@ -408,6 +448,12 @@ export class LocationsService {
    * is inactive, enforcing the city->area hierarchy.
    */
   async getAreas(cityId: string): Promise<AreaResponse[]> {
+    const key = cacheKeyAreas(cityId);
+    try {
+      const cached = await this.valkey.get(key);
+      if (cached) return JSON.parse(cached) as AreaResponse[];
+    } catch {}
+
     const city = await this.prisma.city.findFirst({
       where: { id: cityId, isActive: true },
       select: { id: true },
@@ -416,11 +462,19 @@ export class LocationsService {
       throw new NotFoundException('City not found');
     }
 
-    return this.prisma.area.findMany({
+    const areas = await this.prisma.area.findMany({
       where: { cityId, isActive: true },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, cityId: true, pincode: true },
     });
+    try {
+      await this.valkey.set(
+        key,
+        JSON.stringify(areas),
+        LOCATION_CATALOG_CACHE_TTL_SECONDS,
+      );
+    } catch {}
+    return areas;
   }
 
   // ==========================================================================
@@ -439,10 +493,12 @@ export class LocationsService {
   /** Creates a state. The DTO has already trimmed the name. */
   async createState(dto: CreateStateDto): Promise<AdminStateResponse> {
     try {
-      return await this.prisma.state.create({
+      const created = await this.prisma.state.create({
         data: { name: dto.name },
         select: ADMIN_STATE_SELECT,
       });
+      await this.invalidateCatalogKey(CACHE_KEY_STATES);
+      return created;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException('A state with this name already exists');
@@ -471,11 +527,16 @@ export class LocationsService {
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
 
     try {
-      return await this.prisma.state.update({
+      const updated = await this.prisma.state.update({
         where: { id: stateId },
         data,
         select: ADMIN_STATE_SELECT,
       });
+      await Promise.all([
+        this.invalidateCatalogKey(CACHE_KEY_STATES),
+        this.invalidateCatalogKey(cacheKeyCities(stateId)),
+      ]);
+      return updated;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException('A state with this name already exists');
@@ -504,6 +565,10 @@ export class LocationsService {
 
     // Cascade delete: Prisma schema onDelete: Cascade automatically deletes dependent cities and areas.
     await this.prisma.state.delete({ where: { id: stateId } });
+    await Promise.all([
+      this.invalidateCatalogKey(CACHE_KEY_STATES),
+      this.invalidateCatalogKey(cacheKeyCities(stateId)),
+    ]);
     return { id: stateId, deleted: true };
   }
 
@@ -528,10 +593,12 @@ export class LocationsService {
     }
 
     try {
-      return await this.prisma.city.create({
+      const created = await this.prisma.city.create({
         data: { name: dto.name, stateId: dto.stateId },
         select: ADMIN_CITY_SELECT,
       });
+      await this.invalidateCatalogKey(cacheKeyCities(dto.stateId));
+      return created;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException(
@@ -568,11 +635,16 @@ export class LocationsService {
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
 
     try {
-      return await this.prisma.city.update({
+      const updated = await this.prisma.city.update({
         where: { id: cityId },
         data,
         select: ADMIN_CITY_SELECT,
       });
+      await Promise.all([
+        this.invalidateCatalogKey(cacheKeyCities(updated.stateId)),
+        this.invalidateCatalogKey(cacheKeyAreas(cityId)),
+      ]);
+      return updated;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException(
@@ -600,7 +672,17 @@ export class LocationsService {
     }
 
     // Cascade delete: Prisma schema onDelete: Cascade automatically deletes dependent areas.
+    const existingCity = await this.prisma.city.findUnique({
+      where: { id: cityId },
+      select: { stateId: true },
+    });
     await this.prisma.city.delete({ where: { id: cityId } });
+    await Promise.all([
+      existingCity
+        ? this.invalidateCatalogKey(cacheKeyCities(existingCity.stateId))
+        : Promise.resolve(),
+      this.invalidateCatalogKey(cacheKeyAreas(cityId)),
+    ]);
     return { id: cityId, deleted: true };
   }
 
@@ -624,10 +706,12 @@ export class LocationsService {
     }
 
     try {
-      return await this.prisma.area.create({
+      const created = await this.prisma.area.create({
         data: { name: dto.name, cityId: dto.cityId, pincode: dto.pincode },
         select: ADMIN_AREA_SELECT,
       });
+      await this.invalidateCatalogKey(cacheKeyAreas(dto.cityId));
+      return created;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException(
@@ -668,11 +752,13 @@ export class LocationsService {
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
 
     try {
-      return await this.prisma.area.update({
+      const updated = await this.prisma.area.update({
         where: { id: areaId },
         data,
         select: ADMIN_AREA_SELECT,
       });
+      await this.invalidateCatalogKey(cacheKeyAreas(updated.cityId));
+      return updated;
     } catch (error) {
       if (this.isUniqueViolation(error)) {
         throw new ConflictException(
@@ -699,7 +785,14 @@ export class LocationsService {
       );
     }
 
+    const existingArea = await this.prisma.area.findUnique({
+      where: { id: areaId },
+      select: { cityId: true },
+    });
     await this.prisma.area.delete({ where: { id: areaId } });
+    if (existingArea) {
+      await this.invalidateCatalogKey(cacheKeyAreas(existingArea.cityId));
+    }
     return { id: areaId, deleted: true };
   }
 

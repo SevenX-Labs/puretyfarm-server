@@ -1,4 +1,9 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { ValkeyService } from '../../valkey/valkey.service';
+
+const PLAN_CONFIG_CACHE_TTL_SECONDS = 120;
+const planConfigCacheKey = (planType: PlanType) =>
+  `cache:plans:config:${planType}`;
 import { randomUUID } from 'crypto';
 import {
   Injectable,
@@ -564,6 +569,7 @@ export class PlansService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly walletService: WalletService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly valkey?: ValkeyService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -2482,6 +2488,7 @@ export class PlansService implements OnModuleInit {
       return toAdminPlanResponse(created);
     });
     try {
+      this.valkey?.delete(planConfigCacheKey(planType)).catch(() => {});
       this.realtimeService?.broadcastToCustomers(['plans.catalog.updated']);
       this.realtimeService?.publishToAdmins(['admin.plans.updated']);
     } catch {}
@@ -2771,9 +2778,35 @@ export class PlansService implements OnModuleInit {
   }
 
   private async getActiveConfig(planType: PlanType) {
-    return this.prisma.planConfig.findFirst({
+    const key = planConfigCacheKey(planType);
+    if (this.valkey) {
+      try {
+        const cached = await this.valkey.get(key);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed === null) return null;
+          return {
+            ...parsed,
+            ...(parsed.createdAt ? { createdAt: new Date(parsed.createdAt) } : {}),
+            ...(parsed.updatedAt ? { updatedAt: new Date(parsed.updatedAt) } : {}),
+          };
+        }
+      } catch {}
+    }
+
+    const config = await this.prisma.planConfig.findFirst({
       where: { planType, isActive: true },
     });
+    if (this.valkey) {
+      try {
+        await this.valkey.set(
+          key,
+          JSON.stringify(config),
+          PLAN_CONFIG_CACHE_TTL_SECONDS,
+        );
+      } catch {}
+    }
+    return config;
   }
 
   private async getActiveConfigTx(
