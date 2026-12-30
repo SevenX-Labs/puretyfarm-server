@@ -292,7 +292,7 @@ export class OrdersService {
       }
     }
 
-    const [orders, total] = await Promise.all([
+    const [orders, total, pendingSelection] = await Promise.all([
       this.prisma.order.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -306,27 +306,30 @@ export class OrdersService {
         },
       }),
       this.prisma.order.count({ where }),
+      Promise.resolve()
+        .then(() =>
+          this.prisma.planSelection.findFirst({
+            where: {
+              userId,
+              status: {
+                in: [
+                  PlanSelectionStatus.PENDING_APPROVAL,
+                  PlanSelectionStatus.PENDING_PAYMENT,
+                ],
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            include: {
+              quote: true,
+              deliveries: { select: { id: true }, take: 1 },
+            },
+          }),
+        )
+        .catch(() => null),
     ]);
 
     let pendingPlanPurchases: any[] = [];
     try {
-      const pendingSelection = await this.prisma.planSelection.findFirst({
-        where: {
-          userId,
-          status: {
-            in: [
-              PlanSelectionStatus.PENDING_APPROVAL,
-              PlanSelectionStatus.PENDING_PAYMENT,
-            ],
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        include: {
-          quote: true,
-          deliveries: { select: { id: true }, take: 1 },
-        },
-      });
-
       if (
         pendingSelection &&
         (!pendingSelection.deliveries ||
@@ -337,24 +340,23 @@ export class OrdersService {
           select: { id: true, balancePaise: true },
         });
 
-        const pendingCredit = wallet
-          ? await this.prisma.walletCreditRequest.findFirst({
-              where: {
-                walletId: wallet.id,
-                status: WalletCreditRequestStatus.PENDING,
-              },
-              select: { amountPaise: true },
-            })
-          : null;
-
-        const completedCredit = wallet
-          ? await this.prisma.walletCreditRequest.count({
-              where: {
-                walletId: wallet.id,
-                status: WalletCreditRequestStatus.COMPLETED,
-              },
-            })
-          : 0;
+        const [pendingCredit, completedCredit] = wallet
+          ? await Promise.all([
+              this.prisma.walletCreditRequest.findFirst({
+                where: {
+                  walletId: wallet.id,
+                  status: WalletCreditRequestStatus.PENDING,
+                },
+                select: { amountPaise: true },
+              }),
+              this.prisma.walletCreditRequest.count({
+                where: {
+                  walletId: wallet.id,
+                  status: WalletCreditRequestStatus.COMPLETED,
+                },
+              }),
+            ])
+          : [null, 0];
 
         const hasCompletedCredit = completedCredit > 0;
         const pendingCreditPaise = pendingCredit?.amountPaise ?? 0;

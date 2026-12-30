@@ -170,7 +170,10 @@ export class WalletService {
   }
 
   async getWallet(userId: string) {
-    const wallet = await this.prisma.wallet.findUnique({ where: { userId } });
+    const wallet = await this.prisma.wallet.findUnique({
+      where: { userId },
+      select: { balancePaise: true, createdAt: true, updatedAt: true },
+    });
     if (!wallet) {
       const now = new Date();
       return {

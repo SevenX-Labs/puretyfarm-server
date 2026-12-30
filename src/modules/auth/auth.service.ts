@@ -470,6 +470,9 @@ export class AuthService {
   }
 
   async customerGetMe(userId: string) {
+    if (typeof this.usersService.getCustomerMeSnapshot === 'function') {
+      return this.usersService.getCustomerMeSnapshot(userId);
+    }
     const [user, onboardingSummary] = await Promise.all([
       this.usersService.findById(userId),
       this.usersService.getOnboardingSummary(userId),

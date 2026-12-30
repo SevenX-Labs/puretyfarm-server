@@ -148,6 +148,73 @@ export class UsersService {
     };
   }
 
+  /**
+   * Fetches user account fields and onboarding summary in a single DB query.
+   * Avoids querying the `users` table twice on GET /auth/customer/get-me.
+   */
+  async getCustomerMeSnapshot(userId: string) {
+    const record = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        mobile: true,
+        email: true,
+        emailVerified: true,
+        role: true,
+        mpinHash: true,
+        createdAt: true,
+        updatedAt: true,
+        customerProfile: {
+          select: {
+            firstName: true,
+            lastName: true,
+            membershipType: true,
+          },
+        },
+        _count: {
+          select: {
+            addresses: true,
+            planSelections: true,
+            orders: true,
+          },
+        },
+      },
+    });
+    if (!record) {
+      throw new NotFoundException('User not found');
+    }
+
+    const profile = record.customerProfile ?? null;
+    const rawName = profile
+      ? `${profile.firstName || ''} ${profile.lastName || ''}`.trim()
+      : '';
+    const hasProfile = Boolean(profile && !isPlaceholderCustomerName(rawName));
+    const hasAddress = record._count.addresses > 0;
+    const hasActivePlan =
+      record._count.planSelections + record._count.orders > 0;
+
+    let onboardingStep: CustomerOnboardingStep = 'complete';
+    if (!hasProfile) {
+      onboardingStep = 'profile_pending';
+    } else if (!hasAddress && !hasActivePlan) {
+      onboardingStep = 'location_pending';
+    }
+
+    return {
+      id: record.id,
+      mobile: record.mobile,
+      name: hasProfile ? rawName : null,
+      email: record.email,
+      emailVerified: record.emailVerified,
+      role: record.role,
+      isMpinSet: !!record.mpinHash,
+      membershipType: profile?.membershipType ?? MembershipType.NORMAL,
+      onboardingStep,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
   async updateEmail(
     userId: string,
     email: string,
