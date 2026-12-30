@@ -1015,6 +1015,14 @@ export class AuthService {
       };
     }
 
+    const password =
+      options?.password?.trim() || process.env.INITIAL_ADMIN_PASSWORD?.trim();
+    if (!password) {
+      throw new Error(
+        'INITIAL_ADMIN_PASSWORD is required to seed the initial admin account',
+      );
+    }
+
     const passwordHash = await hashValue(password);
     const admin = await this.prisma.admin.create({
       data: {
