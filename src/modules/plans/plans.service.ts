@@ -717,9 +717,9 @@ export class PlansService implements OnModuleInit {
     ] = await Promise.all([
       this.getBuyOnceEligibility(userId),
       this.getTrialEligibility(userId),
-      this.getActiveConfig(PlanType.MONTHLY),
-      this.getActiveConfig(PlanType.BUY_ONCE),
-      this.getActiveConfig(PlanType.SEVEN_DAY_TRIAL),
+      this.getCachedActiveConfig(PlanType.MONTHLY),
+      this.getCachedActiveConfig(PlanType.BUY_ONCE),
+      this.getCachedActiveConfig(PlanType.SEVEN_DAY_TRIAL),
       this.getCustomerSubscriptionSummary(userId),
     ]);
 
@@ -787,7 +787,7 @@ export class PlansService implements OnModuleInit {
       };
     }
 
-    const config = await this.getActiveConfig(PlanType.BUY_ONCE);
+    const config = await this.getCachedActiveConfig(PlanType.BUY_ONCE);
     if (!config) {
       return {
         eligible: false,
@@ -892,7 +892,7 @@ export class PlansService implements OnModuleInit {
       };
     }
 
-    const config = await this.getActiveConfig(PlanType.SEVEN_DAY_TRIAL);
+    const config = await this.getCachedActiveConfig(PlanType.SEVEN_DAY_TRIAL);
     if (!config) {
       return {
         eligible: false,
@@ -971,7 +971,7 @@ export class PlansService implements OnModuleInit {
   // ── Monthly ─────────────────────────────────────────────────────
 
   async getMonthlyInfo(): Promise<MonthlyInfoResponse> {
-    const config = await this.getActiveConfig(PlanType.MONTHLY);
+    const config = await this.getCachedActiveConfig(PlanType.MONTHLY);
     if (!config) {
       return {
         available: false,
@@ -2777,7 +2777,15 @@ export class PlansService implements OnModuleInit {
     };
   }
 
+  /** Always reads fresh plan pricing/config directly from the database (used by quotes). */
   private async getActiveConfig(planType: PlanType) {
+    return this.prisma.planConfig.findFirst({
+      where: { planType, isActive: true },
+    });
+  }
+
+  /** Short-TTL Valkey cache for public display reads only — NEVER used by quotes, orders, renewals, or billing. */
+  private async getCachedActiveConfig(planType: PlanType) {
     const key = planConfigCacheKey(planType);
     if (this.valkey) {
       try {
@@ -2794,9 +2802,7 @@ export class PlansService implements OnModuleInit {
       } catch {}
     }
 
-    const config = await this.prisma.planConfig.findFirst({
-      where: { planType, isActive: true },
-    });
+    const config = await this.getActiveConfig(planType);
     if (this.valkey) {
       try {
         await this.valkey.set(
