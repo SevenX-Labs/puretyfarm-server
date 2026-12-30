@@ -89,10 +89,10 @@ describe('AdminDashboardService', () => {
       expect(result).toHaveProperty('trend');
     });
 
-    it('uses current day when from/to omitted', async () => {
+    it('uses all-time start (2020-01-01) and current day when from/to omitted', async () => {
       const result = await service.getOverview({});
       const today = new Date().toISOString().slice(0, 10);
-      expect(result.period.from).toBe(today);
+      expect(result.period.from).toBe('2020-01-01');
       expect(result.period.to).toBe(today);
     });
 
@@ -634,8 +634,9 @@ describe('AdminDashboardService', () => {
     });
 
     it('returns 100% when previous is zero but current is not', async () => {
+      const currentStartIso = new Date('2026-10-06T00:00:00.000+05:30').toISOString();
       mockPrisma.user.count.mockImplementation(({ where }: any) => {
-        if (where?.createdAt?.gte?.toISOString()?.startsWith('2026-10-06'))
+        if (where?.createdAt?.gte?.toISOString() === currentStartIso)
           return Promise.resolve(5);
         return Promise.resolve(0);
       });
@@ -680,10 +681,10 @@ describe('AdminDashboardService', () => {
   // ── Date Filter Validation ──
 
   describe('date filter', () => {
-    it('defaults to current day when no params provided', async () => {
+    it('defaults to all-time start (2020-01-01) and current day when no params provided', async () => {
       const result = await service.getOverview({});
       const today = new Date().toISOString().slice(0, 10);
-      expect(result.period.from).toBe(today);
+      expect(result.period.from).toBe('2020-01-01');
       expect(result.period.to).toBe(today);
     });
 

@@ -331,16 +331,16 @@ describe('DeliveryBillingService.settleDelivery', () => {
   });
 
   it('settles an outstanding charge once funds arrive, keeping the original delivery time', async () => {
+    const deliveredAt = dateOnly(0);
     const { service, world } = setup(
-      makeOrder({ planSelection: approvedCredit }),
+      makeOrder({ planSelection: approvedCredit, deliveryDate: deliveredAt }),
       0,
     );
-    const deliveredAt = new Date('2026-10-12T05:00:00.000Z');
     await service.settleDelivery('order-1', ADMIN, deliveredAt);
     expect(world.order.settlementStatus).toBe('OUTSTANDING');
 
     world.wallet!.balancePaise = 10000; // admin credit / customer top-up
-    const settledAt = new Date('2026-10-13T09:00:00.000Z');
+    const settledAt = new Date(deliveredAt.getTime() + 24 * 60 * 60 * 1000);
     const retry = await service.settleDelivery('order-1', ADMIN, settledAt);
 
     expect(retry.outcome).toBe('SETTLED');

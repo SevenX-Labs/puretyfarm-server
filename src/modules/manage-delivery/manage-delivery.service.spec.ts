@@ -1142,28 +1142,35 @@ describe('ManageDeliveryService', () => {
 
   describe('adminRescheduleDelivery', () => {
     it('shifts all subsequent deliveries and linked orders forward and updates plan endDate', async () => {
-      const fromDateStr = '2026-11-20';
-      const toDateStr = '2026-11-22'; // +2 days shift
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+      const todayUtc = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()));
+      const fromDate = new Date(todayUtc.getTime() + 5 * DAY_MS);
+      const toDate = new Date(todayUtc.getTime() + 7 * DAY_MS);
+      const endDate = new Date(todayUtc.getTime() + 15 * DAY_MS);
+      const expectedNewEndDate = new Date(todayUtc.getTime() + 17 * DAY_MS);
+      const fromDateStr = fromDate.toISOString().slice(0, 10);
+      const toDateStr = toDate.toISOString().slice(0, 10);
 
       mockPrisma.planSelection.findFirst.mockResolvedValue({
         ...monthlySelection,
         id: 'sel-1',
-        startDate: new Date('2026-11-15T00:00:00.000Z'),
-        endDate: new Date('2026-11-30T00:00:00.000Z'),
+        startDate: todayUtc,
+        endDate,
       });
 
       const d1 = {
         id: 'del-1',
         selectionId: 'sel-1',
         userId: USER,
-        deliveryDate: new Date('2026-11-20T00:00:00.000Z'),
+        deliveryDate: fromDate,
         status: DeliveryStatus.SCHEDULED,
       };
       const d2 = {
         id: 'del-2',
         selectionId: 'sel-1',
         userId: USER,
-        deliveryDate: new Date('2026-11-21T00:00:00.000Z'),
+        deliveryDate: new Date(fromDate.getTime() + DAY_MS),
         status: DeliveryStatus.SCHEDULED,
       };
 
@@ -1188,7 +1195,7 @@ describe('ManageDeliveryService', () => {
         expect.objectContaining({
           where: { id: 'sel-1' },
           data: expect.objectContaining({
-            endDate: new Date('2026-12-02T00:00:00.000Z'),
+            endDate: expectedNewEndDate,
           }),
         }),
       );

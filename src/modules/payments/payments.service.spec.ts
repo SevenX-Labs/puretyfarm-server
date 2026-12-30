@@ -577,7 +577,7 @@ describe('PaymentsService', () => {
       );
       expect(result.checkout.method).toBe('SDK');
       expect(result.checkout.token).toBe('mock-sdk-token');
-      expect(result.message).toContain('PhonePe SDK');
+      expect(result.message).toContain('payment SDK');
     });
 
     it('409s when reusing an idempotency key with a different channel', async () => {
