@@ -11,7 +11,10 @@ import {
   InternalServerErrorException,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
+import { AuthRateLimitService } from './auth-rate-limit.service';
+import type { TrustedClientIp } from './client-ip.util';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -70,6 +73,7 @@ export class AuthService {
     private readonly usersService: UsersService,
     private readonly valkeyService: ValkeyService,
     private readonly fast2SmsService: Fast2SmsService,
+    @Optional() private readonly authRateLimit?: AuthRateLimitService,
   ) {}
 
   private get otpExpirySeconds(): number {
@@ -134,7 +138,9 @@ export class AuthService {
 
   async customerLogin(
     dto: CustomerLoginDto,
+    clientIp?: TrustedClientIp,
   ): Promise<{ success: boolean; message: string }> {
+    await this.authRateLimit?.assertOtpSendIpAllowed(clientIp);
     const normalizedMobile = normalizeMobile(dto.mobile);
 
     const cooldownKey = `auth:customer:otp:cooldown:${normalizedMobile}`;
@@ -183,6 +189,8 @@ export class AuthService {
     const hashedOtp = hashSecret(otp, AuthService.otpContext(normalizedMobile));
     const otpKey = `auth:customer:otp:${normalizedMobile}`;
 
+    await this.authRateLimit?.assertGlobalDailyOtpAllowed();
+
     await Promise.all([
       this.valkeyService.set(otpKey, hashedOtp, this.otpExpirySeconds),
       this.valkeyService.delete(
@@ -221,7 +229,11 @@ export class AuthService {
     };
   }
 
-  async customerVerifyOtp(dto: CustomerVerifyOtpDto) {
+  async customerVerifyOtp(
+    dto: CustomerVerifyOtpDto,
+    clientIp?: TrustedClientIp,
+  ) {
+    await this.authRateLimit?.assertOtpVerifyAllowed(clientIp);
     const normalizedMobile = normalizeMobile(dto.mobile);
     const otpKey = `auth:customer:otp:${normalizedMobile}`;
     const attemptsKey = `auth:customer:otp:attempts:${normalizedMobile}`;
@@ -358,7 +370,11 @@ export class AuthService {
     };
   }
 
-  async customerRefreshToken(dto: CustomerRefreshTokenDto) {
+  async customerRefreshToken(
+    dto: CustomerRefreshTokenDto,
+    clientIp?: TrustedClientIp,
+  ) {
+    await this.authRateLimit?.assertRefreshAllowed(clientIp);
     let payload: JwtPayload;
     try {
       payload = await this.jwtService.verifyAsync<JwtPayload>(
@@ -499,7 +515,9 @@ export class AuthService {
   async createMpin(
     userId: string,
     dto: CreateMpinDto,
+    clientIp?: TrustedClientIp,
   ): Promise<{ success: boolean; message: string }> {
+    await this.authRateLimit?.assertMpinAllowed(clientIp);
     if (dto.mpin !== dto.confirmMpin) {
       throw new BadRequestException('MPIN and confirmation do not match');
     }
@@ -528,7 +546,9 @@ export class AuthService {
   async verifyMpin(
     userId: string,
     dto: VerifyMpinDto,
+    clientIp?: TrustedClientIp,
   ): Promise<{ success: boolean; message: string }> {
+    await this.authRateLimit?.assertMpinAllowed(clientIp);
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException('User not found');
@@ -589,7 +609,9 @@ export class AuthService {
   async changeMpin(
     userId: string,
     dto: ChangeMpinDto,
+    clientIp?: TrustedClientIp,
   ): Promise<{ success: boolean; message: string }> {
+    await this.authRateLimit?.assertMpinAllowed(clientIp);
     if (dto.newMpin !== dto.confirmMpin) {
       throw new BadRequestException(
         'New MPIN and confirmation do not match',
@@ -660,7 +682,9 @@ export class AuthService {
   async resetMpin(
     userId: string,
     dto: ResetMpinDto,
+    clientIp?: TrustedClientIp,
   ): Promise<{ success: boolean; message: string }> {
+    await this.authRateLimit?.assertMpinAllowed(clientIp);
     if (dto.newMpin !== dto.confirmMpin) {
       throw new BadRequestException(
         'New MPIN and confirmation do not match',
@@ -869,14 +893,22 @@ export class AuthService {
   // ADMIN AUTHENTICATION METHODS
   // ==========================================
 
-  async adminLogin(dto: AdminLoginDto) {
+  async adminLogin(dto: AdminLoginDto, clientIp?: TrustedClientIp) {
     const normalizedEmail = dto.email.toLowerCase().trim();
+    await this.authRateLimit?.assertAdminLoginAllowed(
+      normalizedEmail,
+      clientIp,
+    );
 
     const admin = await this.prisma.admin.findUnique({
       where: { email: normalizedEmail },
     });
 
     if (!admin) {
+      await this.authRateLimit?.recordAdminLoginFailure(
+        normalizedEmail,
+        clientIp,
+      );
       throw new UnauthorizedException('Invalid email or password');
     }
 
@@ -886,8 +918,17 @@ export class AuthService {
 
     const isMatch = await verifyHash(admin.passwordHash, dto.password);
     if (!isMatch) {
+      await this.authRateLimit?.recordAdminLoginFailure(
+        normalizedEmail,
+        clientIp,
+      );
       throw new UnauthorizedException('Invalid email or password');
     }
+
+    await this.authRateLimit?.clearAdminLoginFailures(
+      normalizedEmail,
+      clientIp,
+    );
 
     const sessionId = randomUUID();
     const sessionExpiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);

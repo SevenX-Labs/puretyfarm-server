@@ -4,11 +4,13 @@ import {
   Get,
   Patch,
   Body,
+  Req,
   UseGuards,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { extractTrustedClientIp } from './client-ip.util';
 import { CustomerLoginDto } from './dto/customer/customer-login.dto';
 import { CustomerVerifyOtpDto } from './dto/customer/customer-verify-otp.dto';
 import { CustomerRefreshTokenDto } from './dto/customer/customer-refresh-token.dto';
@@ -35,20 +37,23 @@ export class AuthController {
 
   @Post('customer/login')
   @HttpCode(HttpStatus.OK)
-  async customerLogin(@Body() dto: CustomerLoginDto) {
-    return this.authService.customerLogin(dto);
+  async customerLogin(@Body() dto: CustomerLoginDto, @Req() req?: any) {
+    return this.authService.customerLogin(dto, extractTrustedClientIp(req));
   }
 
   @Post('customer/verify-otp')
   @HttpCode(HttpStatus.OK)
-  async customerVerifyOtp(@Body() dto: CustomerVerifyOtpDto) {
-    return this.authService.customerVerifyOtp(dto);
+  async customerVerifyOtp(@Body() dto: CustomerVerifyOtpDto, @Req() req?: any) {
+    return this.authService.customerVerifyOtp(dto, extractTrustedClientIp(req));
   }
 
   @Post('customer/refresh')
   @HttpCode(HttpStatus.OK)
-  async customerRefresh(@Body() dto: CustomerRefreshTokenDto) {
-    return this.authService.customerRefreshToken(dto);
+  async customerRefresh(@Body() dto: CustomerRefreshTokenDto, @Req() req?: any) {
+    return this.authService.customerRefreshToken(
+      dto,
+      extractTrustedClientIp(req),
+    );
   }
 
   @Post('customer/logout')
@@ -94,8 +99,9 @@ export class AuthController {
   async createMpin(
     @CurrentUser() user: JwtPayload,
     @Body() dto: CreateMpinDto,
+    @Req() req?: any,
   ) {
-    return this.authService.createMpin(user.sub, dto);
+    return this.authService.createMpin(user.sub, dto, extractTrustedClientIp(req));
   }
 
   @Post('customer/verify-mpin')
@@ -104,8 +110,9 @@ export class AuthController {
   async verifyMpin(
     @CurrentUser() user: JwtPayload,
     @Body() dto: VerifyMpinDto,
+    @Req() req?: any,
   ) {
-    return this.authService.verifyMpin(user.sub, dto);
+    return this.authService.verifyMpin(user.sub, dto, extractTrustedClientIp(req));
   }
 
   @Patch('customer/change-mpin')
@@ -114,8 +121,9 @@ export class AuthController {
   async changeMpin(
     @CurrentUser() user: JwtPayload,
     @Body() dto: ChangeMpinDto,
+    @Req() req?: any,
   ) {
-    return this.authService.changeMpin(user.sub, dto);
+    return this.authService.changeMpin(user.sub, dto, extractTrustedClientIp(req));
   }
 
   @Post('customer/reset-mpin')
@@ -124,8 +132,9 @@ export class AuthController {
   async resetMpin(
     @CurrentUser() user: JwtPayload,
     @Body() dto: ResetMpinDto,
+    @Req() req?: any,
   ) {
-    return this.authService.resetMpin(user.sub, dto);
+    return this.authService.resetMpin(user.sub, dto, extractTrustedClientIp(req));
   }
 
   @Get('customer/mpin-status')
@@ -140,14 +149,17 @@ export class AuthController {
 
   @Post('admin/login')
   @HttpCode(HttpStatus.OK)
-  async adminLogin(@Body() dto: AdminLoginDto) {
-    return this.authService.adminLogin(dto);
+  async adminLogin(@Body() dto: AdminLoginDto, @Req() req?: any) {
+    return this.authService.adminLogin(dto, extractTrustedClientIp(req));
   }
 
   @Post('admin/refresh')
   @HttpCode(HttpStatus.OK)
-  async adminRefresh(@Body() dto: CustomerRefreshTokenDto) {
-    return this.authService.customerRefreshToken(dto);
+  async adminRefresh(@Body() dto: CustomerRefreshTokenDto, @Req() req?: any) {
+    return this.authService.customerRefreshToken(
+      dto,
+      extractTrustedClientIp(req),
+    );
   }
 
   @Post('admin/change-password')

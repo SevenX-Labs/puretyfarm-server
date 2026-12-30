@@ -108,9 +108,10 @@ describe('AuthController', () => {
   it('should call customerLogin', async () => {
     const res = await controller.customerLogin({ mobile: '9876543210' });
     expect(res.success).toBe(true);
-    expect(mockAuthService.customerLogin).toHaveBeenCalledWith({
-      mobile: '9876543210',
-    });
+    expect(mockAuthService.customerLogin).toHaveBeenCalledWith(
+      { mobile: '9876543210' },
+      expect.objectContaining({ ip: 'unknown', source: 'unknown' }),
+    );
   });
 
   it('should call customerVerifyOtp', async () => {
@@ -119,18 +120,19 @@ describe('AuthController', () => {
       otp: '123456',
     });
     expect(res.success).toBe(true);
-    expect(mockAuthService.customerVerifyOtp).toHaveBeenCalledWith({
-      mobile: '9876543210',
-      otp: '123456',
-    });
+    expect(mockAuthService.customerVerifyOtp).toHaveBeenCalledWith(
+      { mobile: '9876543210', otp: '123456' },
+      expect.objectContaining({ ip: 'unknown', source: 'unknown' }),
+    );
   });
 
   it('should call customerRefresh', async () => {
     const res = await controller.customerRefresh({ refreshToken: 'ref' });
     expect(res.accessToken).toBe('new-acc');
-    expect(mockAuthService.customerRefreshToken).toHaveBeenCalledWith({
-      refreshToken: 'ref',
-    });
+    expect(mockAuthService.customerRefreshToken).toHaveBeenCalledWith(
+      { refreshToken: 'ref' },
+      expect.objectContaining({ ip: 'unknown', source: 'unknown' }),
+    );
   });
 
   it('should call customerLogout', async () => {
@@ -203,7 +205,10 @@ describe('AuthController', () => {
     const res = await controller.adminLogin(dto);
     expect(res.success).toBe(true);
     expect(res.accessToken).toBe('admin-acc-token');
-    expect(mockAuthService.adminLogin).toHaveBeenCalledWith(dto);
+    expect(mockAuthService.adminLogin).toHaveBeenCalledWith(
+      dto,
+      expect.objectContaining({ ip: 'unknown', source: 'unknown' }),
+    );
   });
 
   it('should call adminChangePassword with user.sub from JWT', async () => {

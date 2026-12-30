@@ -18,6 +18,13 @@ const LOOPBACK_ORIGIN =
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { rawBody: true });
 
+  // Trust exactly 1 proxy hop (Render's load balancer) so Express derives
+  // req.ip from Render's peer header instead of a caller-spoofed X-Forwarded-For.
+  const expressApp = app.getHttpAdapter().getInstance();
+  if (typeof expressApp?.set === 'function') {
+    expressApp.set('trust proxy', 1);
+  }
+
   // Opt-in per-request timing (Server-Timing header + one log line). Off by
   // default; see request-timing.middleware.ts.
   if (process.env.PERF_TIMING === 'true') {
