@@ -206,4 +206,19 @@ describe('extractTrustedClientIp & AuthRateLimitService', () => {
       status: HttpStatus.TOO_MANY_REQUESTS,
     });
   });
+
+  it('allows up to 600 token refreshes per 15 min per IP and returns 429 on #601', async () => {
+    process.env.PROXY_IP_SECRET = 'test-shared-secret-123456';
+    const valkey = createMemoryValkeyMock();
+    const svc = new AuthRateLimitService(valkey as any);
+    const sharedIp = { ip: '106.210.55.10', source: 'proxy' as const, proxySecretConfigured: true };
+
+    expect(AUTH_RATE_LIMITS.REFRESH_PER_IP_15M).toBe(600);
+    for (let i = 0; i < 600; i++) {
+      await expect(svc.assertRefreshAllowed(sharedIp)).resolves.toBeUndefined();
+    }
+    await expect(svc.assertRefreshAllowed(sharedIp)).rejects.toMatchObject({
+      status: HttpStatus.TOO_MANY_REQUESTS,
+    });
+  });
 });

@@ -13,7 +13,7 @@ export const AUTH_RATE_LIMITS = {
   OTP_SEND_PER_IP_DAY: 120,
   OTP_VERIFY_PER_IP_15M: 60,
   MPIN_PER_IP_15M: 60,
-  REFRESH_PER_IP_15M: 120,
+  REFRESH_PER_IP_15M: 600,
   // Admin login counts WRONG passwords only (successful login clears the (email, ip) counter).
   ADMIN_FAIL_PER_EMAIL_IP_15M: 5,
   ADMIN_FAIL_PER_IP_15M: 15,
