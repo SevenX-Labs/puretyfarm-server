@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from './prisma/prisma.service';
+import { areJobsEnabled } from './modules/scheduler/jobs-enabled.util';
 
 @Injectable()
 export class AppService {
@@ -17,6 +18,7 @@ export class AppService {
       status: 'ok',
       message: 'Database connection is healthy',
       databaseTime: result[0]?.now,
+      jobsEnabled: areJobsEnabled(),
     };
   }
 }

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PaymentsService } from '../../payments/payments.service';
+import { areJobsEnabled } from '../jobs-enabled.util';
 
 /**
  * Expires PayU payments the customer never completed.
@@ -46,6 +47,9 @@ export class PaymentExpiryJob {
    */
   @Cron(CronExpression.EVERY_10_MINUTES, { name: 'payment-expiry' })
   async handleExpiry(): Promise<void> {
+    if (!areJobsEnabled()) {
+      return;
+    }
     const startedAt = Date.now();
     try {
       const result = await this.paymentsService.expireStalePayments();
