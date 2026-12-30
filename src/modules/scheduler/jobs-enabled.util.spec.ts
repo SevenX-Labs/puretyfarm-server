@@ -1,3 +1,15 @@
+jest.mock('@nestjs/schedule', () => ({
+  Cron: () => () => {},
+  CronExpression: { EVERY_10_MINUTES: '*/10 * * * *' },
+  ScheduleModule: { forRoot: () => ({ module: class {} }) },
+}));
+jest.mock('../payments/payments.service', () => ({
+  PaymentsService: class {},
+}));
+jest.mock('../subscriptions/subscriptions.service', () => ({
+  SubscriptionsService: class {},
+}));
+
 import { areJobsEnabled } from './jobs-enabled.util';
 import { PaymentExpiryJob } from './jobs/payment-expiry.job';
 import { SubscriptionCycleJob } from './jobs/subscription-cycle.job';

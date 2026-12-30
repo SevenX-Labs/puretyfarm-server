@@ -15,6 +15,7 @@ import {
 // The real WalletService pulls in configuration modules these tests do not
 // need; the wallet is replaced by an in-memory fake below.
 jest.mock('../wallet/wallet.service', () => ({ WalletService: class {} }));
+jest.mock('../../valkey/valkey.service', () => ({ ValkeyService: class {} }));
 
 import { DeliveryBillingService } from './delivery-billing.service';
 import { toIstDateOnly, addDays } from '../../common/utils/ist-date.util';

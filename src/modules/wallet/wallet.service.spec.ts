@@ -95,6 +95,7 @@ describe('WalletService', () => {
       expect(result.currency).toBe('INR');
       expect(prisma.wallet.findUnique).toHaveBeenCalledWith({
         where: { userId: 'u-1' },
+        select: { balancePaise: true, createdAt: true, updatedAt: true },
       });
     });
   });

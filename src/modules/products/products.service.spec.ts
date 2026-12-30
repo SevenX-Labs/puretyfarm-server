@@ -15,6 +15,10 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { MembershipType, OrderStatus } from '@prisma/client';
+jest.mock('../../valkey/valkey.service', () => ({
+  ValkeyService: class {},
+}));
+
 import { ProductsService } from './products.service';
 import { ProductStorageService } from './storage/product-storage.service';
 import { PrismaService } from '../../prisma/prisma.service';
