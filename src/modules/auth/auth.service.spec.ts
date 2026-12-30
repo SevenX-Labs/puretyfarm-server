@@ -906,7 +906,9 @@ describe('AuthService', () => {
         email: 'admin@puretyfarm.in',
       });
 
-      const result = await service.seedInitialAdmin();
+      const result = await service.seedInitialAdmin({
+        password: 'test-only-seed-password-123',
+      });
 
       expect(result.created).toBe(true);
       expect(result.id).toBe('new-admin-id');
@@ -919,6 +921,21 @@ describe('AuthService', () => {
           isActive: true,
         },
       });
+    });
+
+    it('throws when admin is missing and no password or INITIAL_ADMIN_PASSWORD is provided', async () => {
+      const prev = process.env.INITIAL_ADMIN_PASSWORD;
+      delete process.env.INITIAL_ADMIN_PASSWORD;
+      mockPrismaService.admin.findUnique.mockResolvedValue(null);
+
+      await expect(service.seedInitialAdmin()).rejects.toThrow(
+        'INITIAL_ADMIN_PASSWORD is required',
+      );
+      expect(mockPrismaService.admin.create).not.toHaveBeenCalled();
+
+      if (prev !== undefined) {
+        process.env.INITIAL_ADMIN_PASSWORD = prev;
+      }
     });
 
     it('repeated seed does not create duplicate and returns existing admin without modifying password', async () => {

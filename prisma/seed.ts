@@ -26,9 +26,10 @@ async function main() {
     console.warn("[SEED] Note: Could not grant Supabase permissions:", err?.message);
   }
 
-  // 2. Seed initial Admin
-  const email = "admin@puretyfarm.in";
-  const initialPassword = "puretyfarm@2026";
+  // 2. Seed initial Admin (never overwrites an existing admin account)
+  const email = (process.env.INITIAL_ADMIN_EMAIL || "admin@puretyfarm.in")
+    .toLowerCase()
+    .trim();
 
   const existing = await prisma.admin.findUnique({
     where: { email },
@@ -42,6 +43,13 @@ async function main() {
     return existing;
   }
 
+  const initialPassword = process.env.INITIAL_ADMIN_PASSWORD?.trim();
+  if (!initialPassword) {
+    throw new Error(
+      "INITIAL_ADMIN_PASSWORD environment variable is required to create the initial admin account."
+    );
+  }
+
   const passwordHash = await argon2.hash(initialPassword);
   const admin = await prisma.admin.create({
     data: {
@@ -52,7 +60,6 @@ async function main() {
   });
 
   console.log(`[SEED] Successfully created initial Admin!`);
-  console.log(`[SEED] Email: ${admin.email}`);
   console.log(`[SEED] Admin ID: ${admin.id}`);
   return admin;
 }
