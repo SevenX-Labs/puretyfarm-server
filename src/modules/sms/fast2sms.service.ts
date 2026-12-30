@@ -7,6 +7,12 @@ export interface SendOtpSmsResult {
   error?: string;
 }
 
+function maskPhone(phone: string): string {
+  const digits = (phone || "").replace(/\D/g, "");
+  if (digits.length <= 2) return "***";
+  return `${"*".repeat(Math.max(0, digits.length - 2))}${digits.slice(-2)}`;
+}
+
 @Injectable()
 export class Fast2SmsService {
   private readonly logger = new Logger(Fast2SmsService.name);
@@ -25,21 +31,11 @@ export class Fast2SmsService {
   async sendOtp(phone: string, otp: string): Promise<SendOtpSmsResult> {
     const apiKey = this.apiKey || process.env.FAST2SMS_OTP_API_KEY;
     const cleanPhone = phone.replace(/\D/g, "").slice(-10);
-
-    // Always log clean OTP banner to server console for developer convenience
-    console.log(
-      `\n========================================\n` +
-        `[PuretyFarm Auth] 🥛 OTP DISPATCH\n` +
-        `Recipient : ${cleanPhone} (${phone})\n` +
-        `Code      : ${otp}\n` +
-        `Provider  : Nexus OTP (POST https://apinexusotp.vercel.app/api/v1/otp/send)\n` +
-        `Expires   : 5 Minutes\n` +
-        `========================================\n`,
-    );
+    const masked = maskPhone(cleanPhone);
 
     if (!apiKey) {
       this.logger.warn(
-        `FAST2SMS_OTP_API_KEY is not configured. Mobile=${phone} OTP=${otp}`,
+        `FAST2SMS_OTP_API_KEY is not configured; OTP dispatch skipped (mock mode) for ${masked}.`,
       );
       return {
         success: true,
@@ -67,7 +63,7 @@ export class Fast2SmsService {
 
       if (response.ok && data && (data.success === true || data.return === true)) {
         this.logger.log(
-          `[Nexus OTP] Dispatched OTP to ${cleanPhone}. RequestId=${data.request_id || data.messageId || "sent"}`,
+          `[Nexus OTP] Dispatched OTP to ${masked}. RequestId=${data.request_id || data.messageId || "sent"}`,
         );
         return {
           success: true,
@@ -81,7 +77,7 @@ export class Fast2SmsService {
         `Nexus OTP error HTTP ${response.status}`;
 
       this.logger.warn(
-        `Nexus OTP delivery failure for ${cleanPhone}: ${errorMessage}`,
+        `Nexus OTP delivery failure for ${masked}: ${errorMessage}`,
       );
       return {
         success: false,
@@ -89,7 +85,7 @@ export class Fast2SmsService {
       };
     } catch (error: any) {
       this.logger.error(
-        `Network error dispatching OTP to ${phone} via Nexus OTP`,
+        `Network error dispatching OTP to ${masked} via Nexus OTP`,
         error?.stack || error,
       );
       return {

@@ -68,6 +68,20 @@ describe('Fast2SmsService', () => {
     expect(result.messageId).toBe('req_123456');
   });
 
+  it('should not log OTP or full phone number', async () => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: jest.fn().mockResolvedValue({ success: true, request_id: 'req_1' }),
+    } as any);
+
+    await service.sendOtp('+919876543210', '654321');
+
+    const logged = logSpy.mock.calls.flat().join(' ');
+    expect(logged).not.toContain('654321');
+    expect(logged).not.toContain('9876543210');
+  });
+
   it('should handle error response from Nexus OTP', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: false,

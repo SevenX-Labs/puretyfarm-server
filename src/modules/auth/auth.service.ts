@@ -192,8 +192,12 @@ export class AuthService {
 
     const smsResult = await this.fast2SmsService.sendOtp(normalizedMobile, otp);
     if (!smsResult.success) {
+      const maskedMobile =
+        normalizedMobile.length > 2
+          ? `${'*'.repeat(normalizedMobile.length - 2)}${normalizedMobile.slice(-2)}`
+          : '***';
       this.logger.error(
-        `[Fast2SMS] Failed to send OTP to ${normalizedMobile}: ${smsResult.error}`,
+        `[Fast2SMS] Failed to send OTP to ${maskedMobile}: ${smsResult.error}`,
       );
       throw new HttpException(
         smsResult.error || "Failed to dispatch OTP SMS. Please try again.",
@@ -202,8 +206,12 @@ export class AuthService {
     }
 
     if (process.env.NODE_ENV !== 'production') {
+      const maskedMobile =
+        normalizedMobile.length > 2
+          ? `${'*'.repeat(normalizedMobile.length - 2)}${normalizedMobile.slice(-2)}`
+          : '***';
       this.logger.log(
-        `[AUTH][DEV] Customer OTP Mobile: ${normalizedMobile} OTP: ${otp} Expires: 5 minutes`,
+        `[AUTH][DEV] Customer OTP dispatched for ${maskedMobile} (expires in 5 minutes)`,
       );
     }
 
@@ -746,7 +754,7 @@ export class AuthService {
 
     if (process.env.NODE_ENV !== 'production') {
       this.logger.log(
-        `[AUTH][DEV] Customer Email OTP UserId: ${userId} Email: ${normalizedEmail} OTP: ${otp} Expires: 5 minutes`,
+        `[AUTH][DEV] Customer Email OTP dispatched for UserId: ${userId} (expires in 5 minutes)`,
       );
     }
 
