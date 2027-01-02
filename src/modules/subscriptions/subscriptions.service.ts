@@ -34,6 +34,12 @@ import {
 } from '../plans/wallet-shortfall.util';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
 import { WalletService } from '../wallet/wallet.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildLowBalanceMessage,
+  buildSubscriptionRenewedMessage,
+} from '../notifications/notification-templates';
+import { IST_TIMEZONE } from '../../common/utils/ist-date.util';
 
 /** The next cycle is generated this many days before the current one ends. */
 export const RENEWAL_LEAD_DAYS = 3;
@@ -68,6 +74,7 @@ export class SubscriptionsService implements OnModuleInit {
     private readonly deliveryBilling: DeliveryBillingService,
     private readonly walletService: WalletService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   onModuleInit(): void {
@@ -244,6 +251,21 @@ export class SubscriptionsService implements OnModuleInit {
         `start=${toIsoDateString(renewed.start)} end=${toIsoDateString(renewed.end)}`,
     );
     this.publish(renewed.userId);
+    // Notification #20 — quiet channel, no "No action needed"
+    if (this.notificationsService) {
+      try {
+        const endDate = toIsoDateString(renewed.end);
+        const msg = buildSubscriptionRenewedMessage(endDate);
+        void this.notificationsService
+          .sendNotification({
+            userId: renewed.userId,
+            eventKey: `subscription:${selectionId}:renewed:${renewed.cycle}`,
+            ...msg,
+            extraData: { selectionId, endDate, cycle: renewed.cycle },
+          })
+          .catch(() => {});
+      } catch {}
+    }
     return true;
   }
 
@@ -340,7 +362,34 @@ export class SubscriptionsService implements OnModuleInit {
   /** Scheduled check: refreshes the admin alert list and customer reminders. */
   async notifyWalletAlerts(now: Date = new Date()): Promise<number> {
     const alerts = await this.getWalletAlerts(now);
-    for (const alert of alerts) this.publish(alert.userId);
+    const istHour = Number(
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: IST_TIMEZONE,
+        hour: '2-digit',
+        hour12: false,
+      }).format(now),
+    );
+    const isEveningPushWindow = istHour === 18;
+    const todayIst = toIsoDateString(toIstDateOnly(now));
+
+    for (const alert of alerts) {
+      this.publish(alert.userId);
+      // Notification #14 — push at 6 PM IST only, max once/day/customer.
+      // 5 AM job's other work (this.publish) remains unchanged.
+      if (isEveningPushWindow && this.notificationsService) {
+        try {
+          const msg = buildLowBalanceMessage(alert.shortfallPaise);
+          void this.notificationsService
+            .sendNotification({
+              userId: alert.userId,
+              eventKey: `wallet:low-balance:${alert.userId}:${todayIst}`,
+              ...msg,
+              extraData: { shortfallPaise: alert.shortfallPaise, date: todayIst },
+            })
+            .catch(() => {});
+        } catch {}
+      }
+    }
     return alerts.length;
   }
 

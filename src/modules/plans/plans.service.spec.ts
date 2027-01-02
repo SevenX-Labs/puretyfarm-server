@@ -1795,6 +1795,10 @@ describe('PlansService', () => {
   });
 
   describe('adminApproveSubscription', () => {
+    /** Always in the future regardless of when the test suite runs. */
+    const FUTURE_DELIVERY_DATE = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
     /** A paid, schedulable BUY_ONCE subscription. */
     const selectionRow = {
       id: 'sub-100',
@@ -1850,11 +1854,11 @@ describe('PlansService', () => {
       });
 
       const res = await service.adminApproveSubscription('admin-1', 'sub-100', {
-        firstDeliveryDate: '2027-01-01',
+        firstDeliveryDate: FUTURE_DELIVERY_DATE,
       });
 
       expect(res.success).toBe(true);
-      expect(res.startDate).toBe('2027-01-01');
+      expect(res.startDate).toBe(FUTURE_DELIVERY_DATE);
     });
 
     it('does not write paidAt or paidAmountPaise when scheduling is approved', async () => {
@@ -1893,7 +1897,7 @@ describe('PlansService', () => {
       });
 
       await service.adminApproveSubscription('admin-1', 'sub-100', {
-        firstDeliveryDate: '2027-01-01',
+        firstDeliveryDate: FUTURE_DELIVERY_DATE,
       });
 
       // Scheduling approval is not a payment event.
@@ -1930,7 +1934,7 @@ describe('PlansService', () => {
         // method slipped through unpaid.
         await expect(
           service.adminApproveSubscription('admin-1', 'sub-x', {
-            firstDeliveryDate: '2027-01-01',
+            firstDeliveryDate: FUTURE_DELIVERY_DATE,
           }),
         ).rejects.toThrow(BadRequestException);
       }
@@ -1950,7 +1954,7 @@ describe('PlansService', () => {
 
       await expect(
         service.adminApproveSubscription('admin-1', 'sub-100', {
-          firstDeliveryDate: '2027-01-01',
+          firstDeliveryDate: FUTURE_DELIVERY_DATE,
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -1967,7 +1971,7 @@ describe('PlansService', () => {
 
       await expect(
         service.adminApproveSubscription('admin-1', 'sub-100', {
-          firstDeliveryDate: '2027-01-01',
+          firstDeliveryDate: FUTURE_DELIVERY_DATE,
         }),
       ).rejects.toThrow(ConflictException);
     });
@@ -1999,7 +2003,7 @@ describe('PlansService', () => {
 
       await expect(
         service.adminApproveSubscription('admin-1', 'sub-unpaid', {
-          firstDeliveryDate: '2027-01-01',
+          firstDeliveryDate: FUTURE_DELIVERY_DATE,
         }),
       ).rejects.toThrow('Physical cash receipt has not been confirmed yet');
     });
@@ -2068,12 +2072,12 @@ describe('PlansService', () => {
         'admin-1',
         'sub-per-delivery',
         {
-          firstDeliveryDate: '2027-01-01',
+          firstDeliveryDate: FUTURE_DELIVERY_DATE,
         },
       );
 
       expect(res.success).toBe(true);
-      expect(res.startDate).toBe('2027-01-01');
+      expect(res.startDate).toBe(FUTURE_DELIVERY_DATE);
     });
 
     it('approves a per-delivery plan even when paymentMethod is CASH and cashCollection is PENDING', async () => {
@@ -2140,12 +2144,12 @@ describe('PlansService', () => {
         'admin-1',
         'sub-per-delivery-cash',
         {
-          firstDeliveryDate: '2027-01-01',
+          firstDeliveryDate: FUTURE_DELIVERY_DATE,
         },
       );
 
       expect(res.success).toBe(true);
-      expect(res.startDate).toBe('2027-01-01');
+      expect(res.startDate).toBe(FUTURE_DELIVERY_DATE);
     });
   });
 

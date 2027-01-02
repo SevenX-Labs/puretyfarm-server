@@ -49,6 +49,8 @@ model User {
   cashCollections CashCollection[]
   productReviews  ProductReview[]
   vipEnrollments  CustomerVipEnrollment[]
+  deviceTokens    DeviceToken[]
+  notifications   Notification[]
 
   mpinHash           String?
   mpinCreatedAt      DateTime?
@@ -1082,4 +1084,53 @@ model CustomerVipEnrollment {
   @@index([vipPlanId])
   @@index([status])
   @@map("customer_vip_enrollments")
+}
+
+// --------------------------------------------------------------------------
+// Push Notifications (Expo / FCM v1)
+// --------------------------------------------------------------------------
+
+model DeviceToken {
+  id         String   @id @default(uuid())
+  userId     String
+  token      String   @unique
+  platform   String   @default("android")
+  isActive   Boolean  @default(true)
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@map("device_tokens")
+}
+
+model Notification {
+  id               String    @id @default(uuid())
+  userId           String
+  eventKey         String    @unique
+  eventNumber      Int
+  type             String
+  channelId        String    @default("important")
+  title            String
+  body             String
+  data             Json?
+  isRead           Boolean   @default(false)
+  sendStatus       String    @default("PENDING")
+  ticketIds        String[]  @default([])
+  ticketCount      Int       @default(0)
+  errorMessage     String?
+  sentAt           DateTime?
+  receiptStatus    String?
+  receiptMap       Json?
+  receiptCheckedAt DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([sendStatus, receiptStatus])
+  @@map("notifications")
 }

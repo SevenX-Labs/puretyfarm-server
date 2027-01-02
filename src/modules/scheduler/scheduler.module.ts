@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PaymentExpiryJob } from './jobs/payment-expiry.job';
 import { SubscriptionCycleJob } from './jobs/subscription-cycle.job';
+import { NotificationsJob } from './jobs/notifications.job';
 import { PaymentsModule } from '../payments/payments.module';
 import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 
@@ -13,13 +14,9 @@ import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
  * `@Injectable()` provider that owns one `@Cron(...)` method and delegates all
  * real work to the module that already owns that concern — the scheduler is
  * only an automatic timer.
- *
- * Future jobs (quote expiry, reconciliation, consistency checks) belong here
- * as additional providers in the same `providers` list. They are not
- * implemented in this change.
  */
 @Module({
   imports: [ScheduleModule.forRoot(), PaymentsModule, SubscriptionsModule],
-  providers: [PaymentExpiryJob, SubscriptionCycleJob],
+  providers: [PaymentExpiryJob, SubscriptionCycleJob, NotificationsJob],
 })
 export class SchedulerModule {}

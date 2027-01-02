@@ -1,4 +1,11 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildOnlinePaymentCreditedMessage,
+  buildPaymentFailedMessage,
+  buildCreditRequestApprovedMessage,
+  buildCashRequestCancelledMessage,
+} from '../notifications/notification-templates';
 import { Optional,
   BadRequestException,
   ConflictException,
@@ -101,6 +108,7 @@ export class PaymentsService {
     @Inject(PAYMENT_PROVIDER)
     private readonly provider: IPaymentProvider,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {
     const configured = parseInt(
       this.config.get<string>('PAYMENT_EXPIRY_MINUTES') ||
@@ -885,6 +893,7 @@ export class PaymentsService {
         };
     }
 
+    let duesSettledCount = 0;
     try {
       if (result.outcome === 'APPLIED') {
         if (payment.purpose === PaymentPurpose.WALLET_TOPUP) {
@@ -895,11 +904,12 @@ export class PaymentsService {
         this.realtimeService?.publishToAdmins(['admin.payments.updated', 'admin.wallets.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
       }
       if (result.walletCredited) {
-        await this.walletService.notifyCredited(payment.userId);
+        duesSettledCount = await this.walletService.notifyCredited(payment.userId);
       }
     } catch {}
 
     // Auto-confirm plan subscription if this payment was funding a plan quote
+    let planAutoConfirmed = false;
     try {
       if (
         result.outcome === 'APPLIED' ||
@@ -944,6 +954,7 @@ export class PaymentsService {
               quoteId: targetQuoteId,
               paymentMethod: PlanPaymentMethod.WALLET,
             });
+            planAutoConfirmed = true;
           }
         }
       }
@@ -952,6 +963,44 @@ export class PaymentsService {
         `Auto-confirm plan quote error on payment success: ${planErr}`,
       );
     }
+
+    try {
+      if (
+        result.outcome === 'APPLIED' &&
+        verification.status === PaymentTransactionStatus.SUCCESS &&
+        (result.walletCredited ||
+          payment.purpose === PaymentPurpose.ORDER ||
+          planAutoConfirmed)
+      ) {
+        const msg = buildOnlinePaymentCreditedMessage({
+          amountPaise: payment.amountPaise,
+          purpose:
+            payment.purpose === PaymentPurpose.ORDER ? 'ORDER' : 'WALLET_TOPUP',
+          duesSettledCount,
+          planAutoConfirmed,
+        });
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: payment.userId,
+          eventKey: `payment:${payment.id}:credited`,
+          extraData: {
+            paymentId: payment.id,
+            ...(payment.orderId ? { orderId: payment.orderId } : {}),
+          },
+        });
+      } else if (
+        result.outcome === 'APPLIED' &&
+        verification.status === PaymentTransactionStatus.FAILED
+      ) {
+        const msg = buildPaymentFailedMessage(payment.amountPaise);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: payment.userId,
+          eventKey: `payment:${payment.id}:failed`,
+          extraData: { paymentId: payment.id },
+        });
+      }
+    } catch {}
 
     return result;
   }
@@ -2523,6 +2572,7 @@ export class PaymentsService {
           where: { id },
           select: {
             userId: true,
+            amountPaise: true,
             walletCreditRequestId: true,
             planSelectionId: true,
             orderId: true,
@@ -2542,6 +2592,18 @@ export class PaymentsService {
         this.realtimeService?.publishToAdmins(['admin.payments.updated', 'admin.wallets.updated', 'admin.plans.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
         if (coll?.walletCreditRequestId || coll?.planSelectionId) {
           await this.walletService.notifyCredited(coll.userId);
+        }
+        if (coll?.userId && coll.walletCreditRequestId) {
+          const msg = buildCreditRequestApprovedMessage(coll.amountPaise);
+          await this.notificationsService?.sendNotification({
+            ...msg,
+            userId: coll.userId,
+            eventKey: `credit-request:${coll.walletCreditRequestId}:approved`,
+            extraData: {
+              creditRequestId: coll.walletCreditRequestId,
+              cashCollectionId: id,
+            },
+          });
         }
       } catch {}
       return result;
@@ -2719,11 +2781,26 @@ export class PaymentsService {
     try {
       const coll = await this.prisma.cashCollection.findUnique({
         where: { id },
-        select: { userId: true, walletCreditRequestId: true, planSelectionId: true },
+        select: {
+          userId: true,
+          amountPaise: true,
+          walletCreditRequestId: true,
+          planSelectionId: true,
+        },
       });
       if (coll?.userId) {
         if (coll.walletCreditRequestId) {
           this.realtimeService?.publishToCustomer(coll.userId, ['wallet.updated']);
+          const msg = buildCashRequestCancelledMessage(coll.amountPaise, dto.note);
+          await this.notificationsService?.sendNotification({
+            ...msg,
+            userId: coll.userId,
+            eventKey: `credit-request:${coll.walletCreditRequestId}:cancelled`,
+            extraData: {
+              creditRequestId: coll.walletCreditRequestId,
+              cashCollectionId: id,
+            },
+          });
         }
         if (coll.planSelectionId) {
           this.realtimeService?.publishToCustomer(coll.userId, ['plan.updated']);

@@ -1,4 +1,11 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildAdminSkipMessage,
+  buildAdminRescheduleMessage,
+  buildChangeRequestApprovedMessage,
+  buildChangeRequestRejectedMessage,
+} from '../notifications/notification-templates';
 import {
   Injectable,
   Optional,
@@ -123,6 +130,7 @@ export class ManageDeliveryService {
     private readonly plansService: PlansService,
     private readonly deliveryBilling: DeliveryBillingService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ══════════════════════════════════════════════════════════════════
@@ -292,6 +300,7 @@ export class ManageDeliveryService {
       throw new BadRequestException('A completed delivery cannot be skipped');
     }
 
+    let skipRequestId: string | null = null;
     await this.prisma.$transaction(async (tx) => {
       const res = await tx.planDelivery.updateMany({
         where: { id: delivery.id, status: DeliveryStatus.SCHEDULED },
@@ -330,7 +339,7 @@ export class ManageDeliveryService {
         data: { status: 'CANCELLED' },
       });
 
-      await tx.manageDeliveryChangeRequest.create({
+      const createdReq = await tx.manageDeliveryChangeRequest.create({
         data: {
           userId: customerId,
           planSelectionId: selection.id,
@@ -351,11 +360,19 @@ export class ManageDeliveryService {
           },
         },
       });
+      skipRequestId = createdReq?.id ?? null;
     });
 
     try {
       this.realtimeService?.publishToCustomer(customerId, ['plan.updated', 'orders.updated']);
       this.realtimeService?.publishToAdmins(['admin.deliveries.updated', 'admin.plans.updated']);
+      const msg = buildAdminSkipMessage(dto.deliveryDate, dto.note);
+      await this.notificationsService?.sendNotification({
+        ...msg,
+        userId: customerId,
+        eventKey: `delivery:skip:${skipRequestId ?? delivery.id}`,
+        extraData: { deliveryId: delivery.id, deliveryDate: dto.deliveryDate },
+      });
     } catch {}
     return {
       success: true,
@@ -442,6 +459,7 @@ export class ManageDeliveryService {
       orderBy: { deliveryDate: 'asc' },
     });
 
+    let rescheduleRequestId: string | null = null;
     await this.prisma.$transaction(async (tx) => {
       // Sort to prevent @@unique([selectionId, deliveryDate]) collisions during sequential updates:
       // When shifting forward (diffDays > 0), update latest dates first (descending).
@@ -501,7 +519,7 @@ export class ManageDeliveryService {
       }
 
       // Record audit change request
-      await tx.manageDeliveryChangeRequest.create({
+      const createdReschedule = await tx.manageDeliveryChangeRequest.create({
         data: {
           userId: customerId,
           planSelectionId: selection.id,
@@ -524,6 +542,7 @@ export class ManageDeliveryService {
           },
         },
       });
+      rescheduleRequestId = createdReschedule?.id ?? null;
     });
 
     try {
@@ -533,6 +552,13 @@ export class ManageDeliveryService {
         'admin.plans.updated',
         'admin.orders.updated',
       ]);
+      const msg = buildAdminRescheduleMessage(dto.fromDate, dto.toDate, dto.note);
+      await this.notificationsService?.sendNotification({
+        ...msg,
+        userId: customerId,
+        eventKey: `delivery:reschedule:${rescheduleRequestId ?? `${startDelivery.id}:${dto.toDate}`}`,
+        extraData: { fromDate: dto.fromDate, toDate: dto.toDate },
+      });
     } catch {}
 
     const dayWord = Math.abs(diffDays) === 1 ? 'day' : 'days';
@@ -1270,10 +1296,17 @@ export class ManageDeliveryService {
     try {
       const req = await this.prisma.manageDeliveryChangeRequest.findUnique({
         where: { id: requestId },
-        select: { userId: true },
+        select: { userId: true, requestType: true },
       });
       if (req?.userId) {
         this.realtimeService?.publishToCustomer(req.userId, ['plan.updated', 'orders.updated', 'wallet.updated']);
+        const msg = buildChangeRequestApprovedMessage(req.requestType);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: req.userId,
+          eventKey: `change-request:${requestId}:approved`,
+          extraData: { requestId, requestType: req.requestType },
+        });
       }
       this.realtimeService?.publishToAdmins(['admin.deliveries.updated', 'admin.plans.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
     } catch {}
@@ -1323,10 +1356,17 @@ export class ManageDeliveryService {
     try {
       const req = await this.prisma.manageDeliveryChangeRequest.findUnique({
         where: { id: requestId },
-        select: { userId: true },
+        select: { userId: true, requestType: true },
       });
       if (req?.userId) {
         this.realtimeService?.publishToCustomer(req.userId, ['plan.updated']);
+        const msg = buildChangeRequestRejectedMessage(req.requestType, dto.note);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: req.userId,
+          eventKey: `change-request:${requestId}:rejected`,
+          extraData: { requestId, requestType: req.requestType },
+        });
       }
       this.realtimeService?.publishToAdmins(['admin.deliveries.updated', 'admin.plans.updated']);
     } catch {}

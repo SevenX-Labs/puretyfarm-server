@@ -3,12 +3,15 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { MembershipType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlansService } from '../plans/plans.service';
 import { PlanPaymentMethod } from '../plans/dto/customer/confirm-plan.dto';
 import { WalletService } from '../wallet/wallet.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { buildVipActivatedMessage } from '../notifications/notification-templates';
 import {
   CreateVipPlanDto,
   CreditVipCashbackDto,
@@ -28,6 +31,7 @@ export class VipPlansService {
     private readonly prisma: PrismaService,
     private readonly plansService: PlansService,
     private readonly walletService: WalletService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ── Admin APIs ────────────────────────────────────────────────────
@@ -198,6 +202,7 @@ export class VipPlansService {
           adminId,
           { amountPaise: enrollment.cashbackPaise, remark },
           `vip-cashback-${enrollment.id}`,
+          { suppressPush: true },
         );
       }
 
@@ -223,6 +228,15 @@ export class VipPlansService {
     const updated = await this.prisma.customerVipEnrollment.findUnique({
       where: { id: enrollmentId },
     });
+    try {
+      const msg = buildVipActivatedMessage(enrollment.cashbackPaise);
+      await this.notificationsService?.sendNotification({
+        ...msg,
+        userId: enrollment.userId,
+        eventKey: `vip:${enrollmentId}:activated`,
+        extraData: { enrollmentId, vipPlanId: enrollment.vipPlanId },
+      });
+    } catch {}
     return {
       success: true,
       message:

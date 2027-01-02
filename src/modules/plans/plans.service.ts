@@ -1,4 +1,6 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { buildSubscriptionApprovedMessage } from '../notifications/notification-templates';
 import { ValkeyService } from '../../valkey/valkey.service';
 
 const PLAN_CONFIG_CACHE_TTL_SECONDS = 120;
@@ -570,6 +572,7 @@ export class PlansService implements OnModuleInit {
     private readonly walletService: WalletService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
     @Optional() private readonly valkey?: ValkeyService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -2396,10 +2399,22 @@ export class PlansService implements OnModuleInit {
     try {
       const selection = await this.prisma.planSelection.findUnique({
         where: { id: subscriptionId },
-        select: { userId: true },
+        select: { userId: true, planType: true },
       });
       if (selection?.userId) {
         this.realtimeService?.publishToCustomer(selection.userId, ['plan.updated', 'orders.updated']);
+        // Notification #19
+        if (this.notificationsService) {
+          const msg = buildSubscriptionApprovedMessage(selection.planType, result.startDate);
+          void this.notificationsService
+            .sendNotification({
+              userId: selection.userId,
+              eventKey: `subscription:${subscriptionId}:approved`,
+              ...msg,
+              extraData: { subscriptionId, startDate: result.startDate },
+            })
+            .catch(() => {});
+        }
       }
       this.realtimeService?.publishToAdmins(['admin.plans.updated', 'admin.orders.updated', 'admin.dashboard.updated']);
     } catch {}

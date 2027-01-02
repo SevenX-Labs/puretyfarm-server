@@ -1,4 +1,5 @@
 import { RealtimeModule } from "./modules/realtime/realtime.module";
+import { NotificationsModule } from "./modules/notifications/notifications.module";
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
@@ -26,6 +27,7 @@ import { VipPlansModule } from './modules/vip-plans/vip-plans.module';
 @Module({
   imports: [
     RealtimeModule,
+    NotificationsModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: validateEnv,

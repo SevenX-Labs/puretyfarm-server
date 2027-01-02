@@ -1,4 +1,11 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildCreditRequestApprovedMessage,
+  buildWalletRequestRejectedMessage,
+  buildManualCreditMessage,
+  buildManualDebitMessage,
+} from '../notifications/notification-templates';
 import { Optional,
   Injectable,
   BadRequestException,
@@ -33,6 +40,7 @@ export class WalletService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {
     this.minCreditPaise = parseInt(
       this.config.get<string>('WALLET_CREDIT_MIN_PAISE') ||
@@ -62,14 +70,25 @@ export class WalletService {
    * Call only AFTER the crediting transaction has committed. Never throws: the
    * credit stands regardless, and an hourly job retries the settlement.
    */
-  async notifyCredited(userId: string): Promise<void> {
+  async notifyCredited(userId: string): Promise<number> {
     try {
-      await this.creditedListener?.(userId);
+      const res = await this.creditedListener?.(userId);
+      if (typeof res === 'number' && Number.isFinite(res)) return res;
+      if (
+        res &&
+        typeof res === 'object' &&
+        'settled' in res &&
+        typeof (res as { settled?: unknown }).settled === 'number'
+      ) {
+        return (res as { settled: number }).settled;
+      }
+      return 0;
     } catch (error) {
       this.logger.error(
         `Post-credit settlement failed userId=${userId} ` +
           `reason=${error instanceof Error ? error.message : 'unknown'}`,
       );
+      return 0;
     }
   }
 
@@ -493,13 +512,22 @@ export class WalletService {
     try {
       const req = await this.prisma.walletCreditRequest.findUnique({
         where: { id: requestId },
-        select: { wallet: { select: { userId: true } } },
+        select: { amountPaise: true, wallet: { select: { userId: true } } },
       });
       if (req?.wallet?.userId) {
         this.realtimeService?.publishToCustomer(req.wallet.userId, ['wallet.updated']);
       }
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
-      if (req?.wallet?.userId) await this.notifyCredited(req.wallet.userId);
+      if (req?.wallet?.userId) {
+        await this.notifyCredited(req.wallet.userId);
+        const msg = buildCreditRequestApprovedMessage(req.amountPaise);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: req.wallet.userId,
+          eventKey: `credit-request:${requestId}:approved`,
+          extraData: { creditRequestId: requestId },
+        });
+      }
     } catch {}
     return result;
   }
@@ -657,10 +685,17 @@ export class WalletService {
     try {
       const req = await this.prisma.walletCreditRequest.findUnique({
         where: { id: requestId },
-        select: { wallet: { select: { userId: true } } },
+        select: { amountPaise: true, wallet: { select: { userId: true } } },
       });
       if (req?.wallet?.userId) {
         this.realtimeService?.publishToCustomer(req.wallet.userId, ['wallet.updated']);
+        const msg = buildWalletRequestRejectedMessage(req.amountPaise, dto.note);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId: req.wallet.userId,
+          eventKey: `credit-request:${requestId}:rejected`,
+          extraData: { creditRequestId: requestId },
+        });
       }
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
     } catch {}
@@ -1436,6 +1471,7 @@ export class WalletService {
     adminId: string,
     dto: AdminManualWalletAdjustmentDto,
     idempotencyKey?: string,
+    options?: { suppressPush?: boolean },
   ) {
     const amountPaise = dto.amountPaise ?? dto.amount;
     if (!amountPaise || !Number.isInteger(amountPaise) || amountPaise <= 0) {
@@ -1519,6 +1555,17 @@ export class WalletService {
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
     } catch {}
     await this.notifyCredited(userId);
+    if (!(result as any).replayed && !options?.suppressPush) {
+      try {
+        const msg = buildManualCreditMessage(amountPaise, remark);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId,
+          eventKey: `wallet:manual-credit:${referenceId}`,
+          extraData: { referenceId },
+        });
+      } catch {}
+    }
     return result;
   }
 
@@ -1610,6 +1657,17 @@ export class WalletService {
       this.realtimeService?.publishToCustomer(userId, ['wallet.updated']);
       this.realtimeService?.publishToAdmins(['admin.wallets.updated', 'admin.dashboard.updated']);
     } catch {}
+    if (!(result as any).replayed) {
+      try {
+        const msg = buildManualDebitMessage(amountPaise, remark);
+        await this.notificationsService?.sendNotification({
+          ...msg,
+          userId,
+          eventKey: `wallet:manual-debit:${referenceId}`,
+          extraData: { referenceId },
+        });
+      } catch {}
+    }
     return result;
   }
 }

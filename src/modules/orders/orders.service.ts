@@ -1,4 +1,11 @@
+import { createHash } from 'crypto';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  PUSH_ALLOWED_ORDER_STATUSES,
+  type PushAllowedOrderStatus,
+  buildOrderStatusMessage,
+} from '../notifications/notification-templates';
 import {
   Injectable,
   Optional,
@@ -57,6 +64,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly deliveryBilling: DeliveryBillingService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ══════════════════════════════════════════════════════════════════
@@ -858,10 +866,24 @@ export class OrdersService {
     try {
       const ord = await this.prisma.order.findUnique({
         where: { id: orderId },
-        select: { userId: true, orderType: true },
+        select: { userId: true, orderType: true, orderNumber: true },
       });
       if (ord?.userId) {
         this.realtimeService?.publishToCustomer(ord.userId, ['orders.updated']);
+        if (
+          (PUSH_ALLOWED_ORDER_STATUSES as readonly string[]).includes(dto.status)
+        ) {
+          const msg = buildOrderStatusMessage({
+            status: dto.status as PushAllowedOrderStatus,
+            orderNumber: ord.orderNumber,
+          });
+          await this.notificationsService?.sendNotification({
+            ...msg,
+            userId: ord.userId,
+            eventKey: `order:${orderId}:status:${dto.status}`,
+            extraData: { orderId, orderNumber: ord.orderNumber, status: dto.status },
+          });
+        }
       }
       if (
         (ord as any)?.orderType === 'PRODUCT' &&
@@ -1175,13 +1197,56 @@ export class OrdersService {
     const successCount = results.filter((r) => r.success).length;
     try {
       const affectedUserIds = new Set<string>();
+      const groupedByCustomer = new Map<
+        string,
+        { orderIds: string[]; orderNumbers: string[] }
+      >();
       for (const r of results) {
         if (r.success && r.customerId) {
           affectedUserIds.add(r.customerId);
+          const group = groupedByCustomer.get(r.customerId) ?? {
+            orderIds: [],
+            orderNumbers: [],
+          };
+          group.orderIds.push(r.orderId);
+          group.orderNumbers.push(r.orderNumber);
+          groupedByCustomer.set(r.customerId, group);
         }
       }
       for (const uid of affectedUserIds) {
         this.realtimeService?.publishToCustomer(uid, ['orders.updated']);
+      }
+      if (
+        (PUSH_ALLOWED_ORDER_STATUSES as readonly string[]).includes(dto.status)
+      ) {
+        for (const [uid, group] of groupedByCustomer.entries()) {
+          const sortedIds = [...group.orderIds].sort();
+          const digest = createHash('sha256')
+            .update(sortedIds.join(','))
+            .digest('hex')
+            .slice(0, 16);
+          const msg = buildOrderStatusMessage({
+            status: dto.status as PushAllowedOrderStatus,
+            orderNumber:
+              group.orderIds.length === 1 ? group.orderNumbers[0] : undefined,
+            count: group.orderIds.length,
+          });
+          await this.notificationsService
+            ?.sendNotification({
+              ...msg,
+              userId: uid,
+              eventKey:
+                group.orderIds.length === 1
+                  ? `order:${group.orderIds[0]}:status:${dto.status}`
+                  : `order:bulk:${dto.status}:${uid}:${digest}`,
+              extraData: {
+                orderIds: sortedIds,
+                status: dto.status,
+                count: group.orderIds.length,
+              },
+            })
+            .catch(() => {});
+        }
       }
       if (successCount > 0) {
         this.realtimeService?.publishToAdmins(['admin.orders.updated', 'admin.deliveries.updated', 'admin.dashboard.updated']);

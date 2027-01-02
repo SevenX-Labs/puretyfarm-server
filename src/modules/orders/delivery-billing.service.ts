@@ -1,4 +1,6 @@
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { buildDeliverySettledMessage } from '../notifications/notification-templates';
 import {
   Optional,
   BadRequestException,
@@ -109,6 +111,7 @@ export class DeliveryBillingService {
     @Inject(forwardRef(() => WalletService))
     private readonly walletService: WalletService,
     @Optional() private readonly realtimeService?: RealtimeEventsService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ══════════════════════════════════════════════════════════════════
@@ -143,6 +146,28 @@ export class DeliveryBillingService {
         } else if (result.outcome === 'DELIVERED_PREPAID' || result.outcome === 'INSUFFICIENT_BALANCE') {
           this.realtimeService?.publishToCustomer(result.customerId, ['orders.updated']);
           this.realtimeService?.publishToAdmins(['admin.orders.updated', 'admin.deliveries.updated', 'admin.dashboard.updated']);
+        }
+        // Notifications #1, #2, #3 — single handler, unique eventKey per delivery order.
+        if (
+          this.notificationsService &&
+          (result.outcome === 'SETTLED' ||
+            result.outcome === 'DELIVERED_PREPAID' ||
+            result.outcome === 'INSUFFICIENT_BALANCE')
+        ) {
+          const msg = buildDeliverySettledMessage({
+            outcome: result.outcome,
+            date: result.scheduledDate,
+            amountPaise: result.requiredPaise,
+            shortfallPaise: result.shortfallPaise,
+          });
+          void this.notificationsService
+            .sendNotification({
+              userId: result.customerId,
+              eventKey: `delivery:${result.orderId}:settled`,
+              ...msg,
+              extraData: { orderId: result.orderId, orderNumber: result.orderNumber },
+            })
+            .catch(() => {});
         }
       } catch {}
       return result;
